@@ -159,6 +159,15 @@ public final class RenderContext: @unchecked Sendable {
 
     func cutout(_ shotID: String) -> Cutout? { lock.withLock { cutouts[shotID] } }
 
+    /// A kit scene being dragged on the picture: where it is now (stage px), live like the colour, so the scene itself
+    /// follows the pointer and the composition is rebuilt only on release.
+    private var overlayMoves: [String: CGPoint] = [:]
+
+    /// Moves a scene of the overlay track for the frames drawn from now on (nil = back to the project's place).
+    public func moveOverlay(_ id: String, to offset: CGPoint?) { lock.withLock { overlayMoves[id] = offset } }
+
+    func offset(of sequence: FrameSequence) -> CGPoint { lock.withLock { overlayMoves[sequence.id] } ?? sequence.offset }
+
     /// The video whose matte the preview shows instead of the picture (Final Cut's View: Matte); never set for an export.
     private var matteShown: String?
 
@@ -272,6 +281,7 @@ struct BlurWindow {
 
 /// A motion-graphics scene: numbered PNG frames with alpha, laid over the picture from `start`.
 struct FrameSequence {
+    let id: String
     let start: Double
     let fps: Double
     let frames: [URL]
@@ -285,6 +295,7 @@ struct FrameSequence {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }          // frame2 before frame10
             .map { folder.appending(path: $0) }
         guard !frames.isEmpty else { return nil }
+        id = clip.id
         start = clip.start
         fps = clip.fps
         offset = CGPoint(x: clip.x ?? 0, y: clip.y ?? 0)
@@ -570,7 +581,8 @@ enum Frame {
             guard let k = sequence.index(at: t),
                   let layer = CIImage(contentsOf: sequence.frames[k]) else { continue }
             let s = size.width / 1080                                       // stage px to canvas px; CI's y points up
-            let moved = CGAffineTransform(translationX: sequence.offset.x * s, y: -sequence.offset.y * s)
+            let offset = context.offset(of: sequence)
+            let moved = CGAffineTransform(translationX: offset.x * s, y: -offset.y * s)
             // glass: what is drawn so far, seen through it where its mask is
             if let glass = sequence.glass, let mask = CIImage(contentsOf: glass.masks[min(k, glass.masks.count - 1)]) {
                 image = Glass.apply(under: image, mask: mask.transformed(by: moved), blur: glass.blur * s, refraction: glass.refraction,

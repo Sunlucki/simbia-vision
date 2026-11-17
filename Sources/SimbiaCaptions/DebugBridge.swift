@@ -18,7 +18,7 @@ import SimbiaCore
 ///   join | splitword <caption #> <word #> | para <caption #> | delete | splitplay
 ///   tools <caption #> <word #> | shottools <shot #> | close | wordtext <caption #> <word #> <text>
 ///   break <caption #> <word #> | parword <caption #> <word #> | snapshotpop <png path> (the open tools window)
-///   click <x> <y> [shift] [cmd] | drag <x1> <y1> <x2> <y2> | key <keycode> [cmd]   (points, top-left)
+///   click <x> <y> [shift] [cmd] | drag <x1> <y1> <x2> <y2> [hold] | release <x> <y> | key <keycode> [cmd]   (points, top-left)
 ///   dump                       captions, selection, paragraphs, undo, revision
 ///   checks | fixall | fix <kind> | checkspanel | exportcheck      the checks before export (exportcheck as Export does)
 ///   panel find|glossary|pauses|none | glossary [add|remove <word>] | replace <find> => <with>
@@ -175,7 +175,10 @@ import SimbiaCore
             return click(CGPoint(x: x, y: y), flags: flags, count: words.contains("double") ? 2 : 1)
         case "drag":
             guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4) else { return "drag x1 y1 x2 y2" }
-            return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2))
+            return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
+        case "release":                        // release <x> <y>: lets go of a `drag … hold`
+            guard let x = number(1), let y = number(2), let window else { return "release x y" }
+            mouse(.leftMouseUp, CGPoint(x: x, y: y), flags: [], count: 1, in: window); return "released"
         case "key":
             guard words.count > 1, let code = UInt16(words[1]) else { return "key <code> [cmd]" }
             return key(code, flags: words.contains("cmd") ? .command : [])
@@ -659,15 +662,15 @@ import SimbiaCore
         return "clicked \(p)"
     }
 
-    private func drag(from a: CGPoint, to b: CGPoint) -> String {
+    private func drag(from a: CGPoint, to b: CGPoint, release: Bool = true) -> String {
         guard let window else { return "no window" }
         mouse(.leftMouseDown, a, flags: [], count: 1, in: window)
         for k in 1...12 {
             let t = Double(k) / 12
             mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), flags: [], count: 1, in: window)
         }
-        mouse(.leftMouseUp, b, flags: [], count: 1, in: window)
-        return "dragged \(a) → \(b)"
+        if release { mouse(.leftMouseUp, b, flags: [], count: 1, in: window) }
+        return "dragged \(a) → \(b)" + (release ? "" : ", held")
     }
 
     private func key(_ code: UInt16, flags: NSEvent.ModifierFlags) -> String {

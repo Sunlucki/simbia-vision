@@ -651,6 +651,14 @@ extension Job {
         redrawFrame()
     }
 
+    /// A kit scene dragged on the picture follows the pointer in the preview: the built composition draws it at `offset`
+    /// (stage px) from the next frame on; the release rebuilds with the project's new place.
+    func moveOverlayLive(_ id: String, to offset: CGPoint) {
+        guard let context = sync.built?.context else { return }
+        context.moveOverlay(id, to: offset)
+        redrawFrame()
+    }
+
     /// The paused picture is drawn again by the compositor (a fresh copy of the video composition makes the
     /// player ask for the current frame anew).
     func redrawFrame() {

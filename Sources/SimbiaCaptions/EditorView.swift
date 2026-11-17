@@ -321,7 +321,10 @@ private struct PictureDrag: NSViewRepresentable {
                 delta = snapped
             }
             now = start?.offsetBy(dx: delta.x, dy: delta.y)
-            job.setOffset(piece, CGPoint(x: from.x + delta.x, y: from.y + delta.y), undoable: false)
+            let offset = CGPoint(x: from.x + delta.x, y: from.y + delta.y)
+            job.setOffset(piece, offset, undoable: false)
+            // a kit scene is part of the video: the frame on screen is drawn again with it moved, no rebuild until release
+            if case .overlay(let id) = piece { job.moveOverlayLive(id, to: offset) }
             needsDisplay = true
         }
 
