@@ -7,6 +7,9 @@ public enum Exporter {
     public struct Settings: Sendable {
         public var videoBitrate = 10_000_000
         public var audioBitrate = 192_000
+        /// The finished picture's size; nil = the canvas. The composition still draws at the canvas size and the
+        /// encoder scales it (the proportions are the canvas's, so nothing is cut or stretched).
+        public var size: CGSize?
         /// The first ffmpeg found; the app passes the one it has checked actually runs.
         public var ffmpeg = Exporter.ffmpegCandidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? Exporter.ffmpegCandidates[0]
         public init() {}
@@ -40,8 +43,9 @@ public enum Exporter {
         let raw = out.deletingPathExtension().appendingPathExtension("render.mov")
         try? FileManager.default.removeItem(at: raw)
         defer { if ProcessInfo.processInfo.environment["SIMBIA_KEEP_RAW"] == nil { try? FileManager.default.removeItem(at: raw) } }
-        try await render(built, duration: project.duration, fps: project.canvas.fps, size: canvas,
+        try await render(built, duration: project.duration, fps: project.canvas.fps, size: settings.size.map(even) ?? canvas,
                          to: raw, settings: settings) { progress($0 * 0.95) }
+        try Task.checkCancellation()
         try loudness(raw, to: out, master: project.master, duration: project.duration, settings: settings)
         progress(1)
     }
@@ -76,6 +80,7 @@ public enum Exporter {
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: settings.videoBitrate,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -106,17 +111,31 @@ public enum Exporter {
         writer.startSession(atSourceTime: .zero)
 
         let queue = DispatchQueue(label: "simbia.export")
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                await pump(videoOut, into: videoIn, on: queue) { time in progress(min(1, time / max(duration, 0.01))) }
+        nonisolated(unsafe) let stoppable = reader
+        // a cancelled export (the app's «Закрыть») stops reading: the pumps run dry and the half-written file goes
+        await withTaskCancellationHandler {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    await pump(videoOut, into: videoIn, on: queue) { time in progress(min(1, time / max(duration, 0.01))) }
+                }
+                if let audioOut, let audioIn {
+                    group.addTask { await pump(audioOut, into: audioIn, on: queue) { _ in } }
+                }
             }
-            if let audioOut, let audioIn {
-                group.addTask { await pump(audioOut, into: audioIn, on: queue) { _ in } }
-            }
+        } onCancel: { stoppable.cancelReading() }
+        if Task.isCancelled {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            throw CancellationError()
         }
         if reader.status == .failed { throw Failure.reader(reader.error?.localizedDescription ?? "read failed") }
         await writer.finishWriting()
         if writer.status != .completed { throw Failure.writer(writer.error?.localizedDescription ?? "write failed") }
+    }
+
+    /// H.264 wants even sides.
+    static func even(_ size: CGSize) -> CGSize {
+        CGSize(width: max(2, (size.width / 2).rounded() * 2), height: max(2, (size.height / 2).rounded() * 2))
     }
 
     /// Moves samples from a reader output to a writer input as fast as the input accepts them.

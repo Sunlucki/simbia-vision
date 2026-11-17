@@ -20,9 +20,37 @@ struct WorkspaceView: View {
                     .frame(maxHeight: .infinity)
                     .animation(Theme.settle, value: stage)
 
-                VStack(spacing: 16) {
-                    HeaderBar(job: job).frame(height: 64)
-                    MultiTimeline(job: job, stretch: MultiTimeline.stretch).frame(height: timeline)
+                // one column, two faces: the timeline goes down and out as the export comes up into its place, and back
+                ZStack {
+                if job.exportOpen {
+                    // export: the finished video stays on the left, the right column is all the export's settings;
+                    // «Закрыть» where «Экспорт» was
+                    VStack(spacing: 16) {
+                        HStack {
+                            Spacer()
+                            Button { job.closeExport() } label: {
+                                Label(job.t("Закрыть", "Close", "Fermer"), systemImage: "xmark")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .padding(.horizontal, 16).frame(height: 36)
+                                    .foregroundStyle(.black)
+                                    .background(Color.white, in: Capsule())
+                            }
+                            .buttonStyle(BouncyButtonStyle())
+                            .help(job.busy ? job.t("Отменить экспорт и вернуться к монтажу (Esc)", "Cancel the export and go back to the edit (Esc)", "Annuler l’export et revenir au montage (Échap)")
+                                  : job.t("Вернуться к монтажу (Esc)", "Back to the edit (Esc)", "Revenir au montage (Échap)"))
+                            .padding(.trailing, 10)
+                        }
+                        .frame(height: 64)
+                        ExportScreen(job: job)
+                    }
+                    .transition(Self.swap)
+                } else {
+                    VStack(spacing: 16) {
+                        HeaderBar(job: job).frame(height: 64)
+                        MultiTimeline(job: job, stretch: MultiTimeline.stretch).frame(height: timeline)
+                    }
+                    .transition(Self.swap)
+                }
                 }
             }
             .padding(.leading, 20)
@@ -40,6 +68,11 @@ struct WorkspaceView: View {
             if job.briefOpen { ProjectBriefView(job: job).transition(.opacity) }
         }
     }
+
+    /// The right column changing between the edit and the export: sinks a little and fades, the other rises into its place.
+    private static let swap = AnyTransition.asymmetric(
+        insertion: .offset(y: 70).combined(with: .opacity).combined(with: .scale(scale: 0.98, anchor: .top)),
+        removal: .offset(y: 70).combined(with: .opacity))
 
     /// The tallest frame with the footage's proportions that leaves the right column usable.
     private func stageSize(_ size: CGSize) -> CGSize {
@@ -253,6 +286,10 @@ private struct KeyCommands: NSViewRepresentable {
         }
 
         @MainActor private func handle(_ key: UInt16, _ modifiers: NSEvent.ModifierFlags) -> Bool {
+            if job.exportOpen {                                                              // the export window covers the editor
+                if key == 53 { job.closeExport(); return true }                              // Esc
+                return false
+            }
             if job.galleryOpen || job.musicOpen || job.clipsOpen || job.browserOpen || job.briefOpen {        // the library covers the editor
                 if key == 53 { job.closeGallery(); if job.musicOpen { job.closeMusic() }; job.closeClips(); job.closeBrowser(); job.closeBrief(); return true }   // Esc
                 return false

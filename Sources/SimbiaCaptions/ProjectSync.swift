@@ -523,15 +523,16 @@ extension Job {
     /// burned in afterwards by the libass pass, over the rendered picture.
     func exportProject() {
         guard !cues.isEmpty || !titles.isEmpty else { show(s.needVideoAndCues, isError: true); return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = displayName + ".mp4"
-        if let projectURL { panel.directoryURL = projectURL.deletingLastPathComponent() }
-        guard panel.runModal() == .OK, let out = panel.url else { return }
+        openExport(plain: false)
+    }
+
+    /// The export itself, with what the export window chose: the file, its size (the canvas's proportions) and rate.
+    func exportProject(to out: URL, size: CGSize, mbps: Double) {
         let doc = document()
         let base = projectURL
         let legacy = captionStyle == "legacy"
-        work { [self] in
+        let atCanvas = size == CGSize(width: doc.canvas.width, height: doc.canvas.height)
+        exportTask = work { [self] in
             status = t("Экспорт: картинка, субтитры, звук…", "Exporting: picture, captions, sound…", "Export : image, sous-titres, son…")
             progress = 0
             let target = legacy ? temp.appending(path: "native.mp4") : out
@@ -539,14 +540,18 @@ extension Job {
             try await resolveTools()
             var settings = Exporter.Settings()
             settings.ffmpeg = ffmpeg
+            // classic captions are burned over the picture afterwards: that pass scales, the native one stays at the canvas
+            if !legacy { settings.size = size; settings.videoBitrate = Int(mbps * 1_000_000) }
             try await Exporter.export(doc, projectURL: base, to: target, settings: settings) { [weak self] p in
                 Task { @MainActor in self?.progress = Int(p * (legacy ? 60 : 100)) }
             }
             if legacy {
-                try await burn(to: out, from: target)
+                try Task.checkCancellation()
+                try await burn(to: out, from: target, size: atCanvas ? nil : size, mbps: mbps)
                 try? FileManager.default.removeItem(at: target)
             }
-            appendLog("Exported \(out.path)")
+            appendLog("Exported \(out.path) (\(Int(size.width))×\(Int(size.height)), \(mbps) Mbit/s)")
+            exportDone = out
             status = fill(s.savedTo, out.lastPathComponent)
         }
     }

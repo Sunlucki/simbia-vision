@@ -40,7 +40,7 @@ import UniformTypeIdentifiers
                         .disabled(job.cues.isEmpty)
                     Button(job.s.exportVideo) { job.export() }
                         .keyboardShortcut("e", modifiers: .command)
-                        .disabled(!job.canExport || job.busy)
+                        .disabled(!job.canExport || job.busy || job.exportOpen)
                 }
                 // One window, one project: another project replaces this one, picked here
                 CommandMenu(job.t("Проекты", "Projects", "Projets")) {
@@ -401,6 +401,12 @@ struct Look: Equatable, Codable {
     @Published var browserOpen = false
     /// The open project's brief, what is done, to check and left, over the whole window (a click on its name).
     @Published var briefOpen = false
+    /// The export window over the whole editor (the header's «Экспорт» turns into «Закрыть»); `plainExport` when what goes
+    /// out is the original video with classic captions burned in. `exportTask` is the export running, `exportDone` its file.
+    @Published var exportOpen = false
+    @Published var plainExport = false
+    @Published var exportDone: URL?
+    var exportTask: Task<Void, Never>?
     /// The track whose settings are open in the drawer under it on the timeline (nil = none, the tracks take the room).
     @Published var drawer: Lane?
     /// Where what is picked in the drawer goes in (a «+» on an empty stretch); nil = at the playhead.
@@ -1174,13 +1180,19 @@ struct Look: Equatable, Codable {
         }
         // A project (shots, titles, the native styles) renders through the native engine; a transcribed
         // video with nothing added burns its classic captions straight onto the original, as before.
-        guard let source = plainVideo else { exportProject(); return }
+        guard plainVideo != nil else { exportProject(); return }
         guard !cues.isEmpty else { show(s.needVideoAndCues, isError: true); return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = "\(source.deletingPathExtension().lastPathComponent)\(t("-субтитры", "-captions", "-sous-titres")).mp4"
-        guard panel.runModal() == .OK, let out = panel.url else { return }
-        work { [self] in try await burn(to: out, from: source) }
+        openExport(plain: true)
+    }
+
+    /// The original video with its classic captions burned in, at the size and rate the export window chose.
+    func exportPlain(to out: URL, size: CGSize, mbps: Double) {
+        guard let source = plainVideo else { return }
+        exportTask = work { [self] in
+            try await burn(to: out, from: source, size: size, mbps: mbps)
+            appendLog("Exported \(out.path)")
+            exportDone = out
+        }
     }
 
     /// The original video when what is open is just that video with classic captions (one shot, no
@@ -1192,7 +1204,7 @@ struct Look: Equatable, Codable {
     }
 
     /// The burn-in itself, separated from the save panel so it can be exercised directly.
-    func burn(to out: URL, from source: URL? = nil) async throws {
+    func burn(to out: URL, from source: URL? = nil, size: CGSize? = nil, mbps: Double? = nil) async throws {
         guard let video = source ?? video else { return }
         try await resolveTools()
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
@@ -1201,11 +1213,11 @@ struct Look: Equatable, Codable {
         status = s.renderingVideo
         progress = 0
         do {
-            try await run(ffmpeg, burnArgs(video: video, out: out, copyAudio: true),
+            try await run(ffmpeg, burnArgs(video: video, out: out, copyAudio: true, size: size, mbps: mbps),
                           marker: "out_time_us=", range: 0...99, in: temp)
         } catch {
             appendLog("Audio stream copy failed, re-encoding audio to AAC.")
-            try await run(ffmpeg, burnArgs(video: video, out: out, copyAudio: false),
+            try await run(ffmpeg, burnArgs(video: video, out: out, copyAudio: false, size: size, mbps: mbps),
                           marker: "out_time_us=", range: 0...99, in: temp)
         }
         progress = 100
@@ -1216,11 +1228,15 @@ struct Look: Equatable, Codable {
     /// folder. A filtergraph value goes through two levels of parsing, and backslash-escaping
     /// an apostrophe does not survive both — "it's" arrives as "its" and the filter fails. A
     /// fixed ASCII filename sidesteps the whole quoting problem whatever the app is stored in.
-    private func burnArgs(video: URL, out: URL, copyAudio: Bool) -> [String] {
-        ["-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:2",
+    /// A size from the export window scales the burned picture (libass draws at the original's size first); a rate
+    /// replaces the usual constant quality.
+    private func burnArgs(video: URL, out: URL, copyAudio: Bool, size: CGSize? = nil, mbps: Double? = nil) -> [String] {
+        let scale = size.map { ",scale=\(Int($0.width)):\(Int($0.height)):flags=lanczos" } ?? ""
+        let rate = mbps.map { ["-b:v", "\(Int($0 * 1000))k"] } ?? ["-crf", "18"]
+        return ["-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:2",
          "-i", video.path,
-         "-vf", "ass=filename=\(Self.assFilename)",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+         "-vf", "ass=filename=\(Self.assFilename)" + scale,
+         "-c:v", "libx264", "-preset", "medium"] + rate + ["-pix_fmt", "yuv420p",
          "-c:a"] + (copyAudio ? ["copy"] : ["aac", "-b:a", "192k"]) + [out.path]
     }
 
@@ -1241,14 +1257,20 @@ struct Look: Equatable, Codable {
         (try? FileManager.default.attributesOfItem(atPath: logFile.path)[.size] as? UInt64) ?? 0
     }
 
-    func work(_ action: @escaping () async throws -> Void) {
-        guard !busy else { return }          // one long operation at a time
+    @discardableResult
+    func work(_ action: @escaping () async throws -> Void) -> Task<Void, Never>? {
+        guard !busy else { return nil }          // one long operation at a time
         busy = true
         notice = nil
-        Task {
+        return Task {
             do {
                 try await action()
                 show(status, isError: false)
+            } catch is CancellationError {
+                status = t("Экспорт отменён", "Export cancelled", "Export annulé")
+                appendLog(status)
+                show(status, isError: false)
+                progress = 0
             } catch {
                 appendLog("FAILED: \(error.localizedDescription)")
                 status = error.localizedDescription

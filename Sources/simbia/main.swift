@@ -10,7 +10,9 @@ import UniformTypeIdentifiers
 //   simbia check <project.simbia>                       summary + everything that would render wrongly (exit 1 if any)
 //   simbia frame <project.simbia> <t,t,...> <out-prefix> [--no-overlay]
 //                                                       composed frames as PNG: <out-prefix>_<t>.png
-//   simbia export <project.simbia> <out.mp4>            the finished video (captions, titles, mix at -14 LUFS)
+//   simbia export <project.simbia> <out.mp4> [--short 480] [--mbps 3]
+//                                                       the finished video (captions, titles, mix at -14 LUFS);
+//                                                       --short: its short side (proportions of the canvas), --mbps: video rate
 //   simbia overlay <project.simbia> <t,...> <prefix> [--style sN]
 //                                                       captions + titles only (transparent PNG + layout JSON)
 //   simbia restyle <project.simbia> <sN>                caption style for the whole video (regroups between 1- and 2-line)
@@ -32,7 +34,7 @@ let usage = """
 usage:
   simbia check <project.simbia>
   simbia frame <project.simbia> <t,t,...> <out-prefix> [--no-overlay]
-  simbia export <project.simbia> <out.mp4>
+  simbia export <project.simbia> <out.mp4> [--short 480|720|1080|1440|2160] [--mbps N]
   simbia overlay <project.simbia> <t,t,...> <out-prefix> [--style sN]
   simbia captions <project.simbia> [--clip id]... [--style sN] [--script file] [--locale en-US]
   simbia fix <project.simbia> [overlap|repeated|brand|voice|nearCut|gap|fast|small|shortTitle|hiddenCut ...]
@@ -282,14 +284,27 @@ case "audio":                                      // the mix as 48 kHz stereo W
     } catch { fail("audio: \(error.localizedDescription)") }
 
 case "export":                                     // the finished video: picture, captions, titles, mix at -14 LUFS
-    guard args.count == 3 else { fail("export <project.simbia> <out.mp4>") }
+    let exportUsage = "export <project.simbia> <out.mp4> [--short 480|720|1080|1440|2160] [--mbps N]"
+    guard args.count >= 3, args.count % 2 == 1 else { fail(exportUsage) }
     let (project, url) = load(args[1])
     let out = URL(fileURLWithPath: args[2])
+    var settings = Exporter.Settings()
+    for i in stride(from: 3, to: args.count, by: 2) {
+        switch args[i] {
+        case "--short":
+            guard let short = Int(args[i + 1]), short >= 16 else { fail(exportUsage) }
+            settings.size = ExportQuality.size(shortSide: short, canvas: project.canvas)
+        case "--mbps":
+            guard let mbps = Double(args[i + 1]), mbps > 0 else { fail(exportUsage) }
+            settings.videoBitrate = Int(mbps * 1_000_000)
+        default: fail(exportUsage)
+        }
+    }
     let start = Date()
     final class Last: @unchecked Sendable { var shown = -1 }
     let last = Last()
     do {
-        try await Exporter.export(project, projectURL: url, to: out) { p in
+        try await Exporter.export(project, projectURL: url, to: out, settings: settings) { p in
             let pct = Int(p * 100)
             if pct / 5 != last.shown / 5 { last.shown = pct; FileHandle.standardError.write(Data("  \(pct)%\n".utf8)) }
         }

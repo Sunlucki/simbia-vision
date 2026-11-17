@@ -25,6 +25,7 @@ import SimbiaCore
 ///   pauses <seconds> | cutpauses <seconds> (logged when the voice is read) | shuttle -1|0|1
 ///   wordstart <caption #> <word #> <seconds> | nudgeword <caption #> <word #> start|end <frames>
 ///   suggest <shot #> | usesuggest <shot #> <n>                   footage from the library's index
+///   exportwin [close]          the export window (as «Экспорт» after the checks) / its «Закрыть»
 ///   music <seconds> <path>     a track dropped on the music track | audio   the sound clips
 @MainActor final class DebugBridge {
     private var timer: Timer?
@@ -97,6 +98,9 @@ import SimbiaCore
                 job.appendLog("debug export done: \(out.path)")
             }
             return "exporting to \(out.path)"
+        case "exportwin":                      // exportwin [close]: the export window as «Экспорт» opens it (after the checks) / «Закрыть»
+            if parts.count > 1, parts[1] == "close" { job.closeExport(); return "closed, busy \(job.busy)" }
+            job.export(checked: true); return "export window \(job.exportOpen), done \(job.exportDone?.path ?? "-")"
         case "open":
             guard parts.count > 1 else { return "path?" }
             job.open(URL(fileURLWithPath: parts.dropFirst().joined(separator: " "))); return "opened"
