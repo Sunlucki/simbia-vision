@@ -30,6 +30,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>2.0</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+<key>NSHighResolutionCapable</key><true/>
 <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string><string>fr</string></array>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>CFBundleDocumentTypes</key><array><dict>
@@ -48,6 +50,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict></array>
 </dict></plist>
 PLIST
+# Signed as one app (ad hoc, there is no developer certificate): the helper first, then the bundle with its resources,
+# so a copy in /Applications opens as an ordinary app. A new build is a new signature: macOS asks once again for the disk.
+codesign --force --sign - --identifier local.simbia.captions.simbia "$APP_DIR/Contents/MacOS/simbia"
+codesign --force --sign - --identifier local.simbia.captions "$APP_DIR"
 # Register the document type with Launch Services so Finder and `open` route .simbia here.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DIR" || true
 echo "Created $APP_DIR"

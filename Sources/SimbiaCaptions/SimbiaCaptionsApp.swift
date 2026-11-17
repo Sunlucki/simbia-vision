@@ -105,8 +105,19 @@ import UniformTypeIdentifiers
     }
 }
 
+/// Where the app keeps its Work and Logs folders: beside the app in the Portable folder, as it always was; an app
+/// installed anywhere else (/Applications) keeps them in ~/Library/Application Support/Simbia Captions instead.
+let appDataRoot: URL = {
+    let beside = Bundle.main.bundleURL.deletingLastPathComponent()
+    if beside.lastPathComponent == "Portable" { return beside }
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appending(path: "Simbia Captions", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    return support
+}()
+
 func clearWork() {
-    let work = Bundle.main.bundleURL.deletingLastPathComponent().appending(path: "Work", directoryHint: .isDirectory)
+    let work = appDataRoot.appending(path: "Work", directoryHint: .isDirectory)
     guard let files = try? FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: nil) else { return }
     for file in files { try? FileManager.default.removeItem(at: file) }
 }
@@ -513,7 +524,7 @@ struct Look: Equatable, Codable {
 
     init() {
         clearWork()
-        let root = Bundle.main.bundleURL.deletingLastPathComponent()
+        let root = appDataRoot
         temp = root.appending(path: "Work", directoryHint: .isDirectory)
         logFile = root.appending(path: "Logs/analysis.log")
         status = t("Речь распознаёт сам Mac", "Speech is recognised by the Mac itself", "La parole est reconnue par le Mac lui-même")
