@@ -191,6 +191,12 @@ struct StyleLibrary: View {
             if !classic {
                 option(job.t("Акцентные слова", "Accent words", "Mots en accent"), on: track.accents) { job.setCaptions { $0.accents.toggle() } }
                     .help(job.t("Выключено — все слова одинаковые, без выделения", "Off: every word looks the same, nothing stands out", "Désactivé : tous les mots se ressemblent, rien ne ressort"))
+                if CaptionStyle(id: job.captionStyle)?.look.isFilm != true {
+                    option(job.t("Одинаковый размер", "Same size", "Même taille"), on: track.sameSize) { job.setCaptions { $0.sameSize.toggle() } }
+                        .help(job.t("Все субтитры ролика одного размера — того, в который влезает самая длинная строка; выключено — короткие крупнее",
+                                    "Every caption the same size, the one the longest line fits at; off: short ones bigger",
+                                    "Tous les sous-titres de la même taille, celle où la ligne la plus longue tient ; désactivé : les courts plus grands"))
+                }
                 if CaptionStyle(id: job.captionStyle)?.twoLine == true || CaptionStyle(id: job.captionStyle)?.look.isFilm == true {
                     Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 18).padding(.horizontal, 4)
                     Text(job.t("Между строк", "Line spacing", "Interligne")).font(.system(size: 12)).foregroundStyle(Theme.muted)

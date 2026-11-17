@@ -101,12 +101,12 @@ enum CaptionPainter {
         if look.isFilm {
             made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing)
         } else if style.twoLine {
-            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing)
+            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing, fixed: options.fixedSize)
         } else {
             // fit(): natural width at the base size (offsetWidth is whole px), then scale to 80% of the frame
             let nat = words.reduce(0.0) { $0 + (boxWidth($1.text, setting(look, accent: $1.accent), size: base, italic: italic) * (1 + spread)).rounded() }
                 + gap(look) * base * Double(max(0, words.count - 1))
-            let size = nat > 0 ? min(base * maxScale, base * room / nat) : base
+            let size = options.fixedSize ?? (nat > 0 ? min(base * maxScale, base * room / nat) : base)
             made = Layout(words: row(words, look: look, size: size, top: 1920 * 0.70, italic: italic, spread: spread), size: size, look: look)
         }
         made.entrance = options.entrance
@@ -159,13 +159,25 @@ enum CaptionPainter {
         return bottom - top
     }
 
-    /// Two balanced lines: the break that makes the longer line shortest; one size for both.
-    private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1) -> Layout {
+    /// The one size every caption takes with `sameSize`: the smallest any of them would get on its own, so the widest
+    /// still fits. nil for film subtitles (fixed already) and for no captions.
+    static func uniformSize(_ chunks: [Chunk], style: CaptionStyle, options: CaptionOptions) -> Double? {
+        guard !style.look.isFilm else { return nil }
+        var own = options; own.fixedSize = nil
+        return chunks.filter { !$0.words.isEmpty }.map { layout($0, style: style, options: own).size }.min()
+    }
+
+    /// Two lines: where the editor broke it (a word's `br`), else the break that makes the longer line shortest; one
+    /// size for both — the caption's own, or `fixed` when every caption is to be the same size.
+    private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1,
+                                 fixed: Double? = nil) -> Layout {
         func width(_ ws: ArraySlice<ChunkWord>, _ size: Double) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, setting(look, accent: $1.accent), size: size, italic: italic) * (1 + spread) } + gap(look) * size * Double(max(0, ws.count - 1))
         }
         var best = (k: words.count, widest: Double.infinity)
-        if words.count > 1 {
+        if let k = words.dropLast().firstIndex(where: { $0.br == true }) {          // the editor's own break
+            best = (k + 1, max(width(words[...k], base).rounded(), width(words[(k + 1)...], base).rounded()))
+        } else if words.count > 1 {
             for k in 1..<words.count {
                 let widest = max(width(words[..<k], base).rounded(), width(words[k...], base).rounded())
                 if widest < best.widest - 0.01 { best = (k, widest) }
@@ -173,7 +185,7 @@ enum CaptionPainter {
         } else {
             best = (1, width(words[...], base).rounded())
         }
-        let size = best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base
+        let size = fixed ?? (best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base)
         let lines = words.count > 1 ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
         var top = 1920 * 0.66
         var out: [Word] = []

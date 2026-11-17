@@ -11,12 +11,17 @@ public final class OverlayRenderer {
     private var layouts: [String: CaptionPainter.Layout] = [:]
     private let lock = NSLock()
     private let projectURL: URL?
+    /// The track's options, with the one size every caption takes when the track asks for the same size.
+    private let options: CaptionOptions
 
     public init(project: Project, style: String? = nil, projectURL: URL? = nil) {
         self.project = project
         self.style = CaptionStyle(id: style ?? project.captions.style)
         self.projectURL = projectURL
         chunks = project.captions.chunks.sorted { $0.start < $1.start }
+        var options = project.captions.options
+        if project.captions.sameSize, let s = self.style { options.fixedSize = CaptionPainter.uniformSize(chunks, style: s, options: options) }
+        self.options = options
     }
 
     /// The canvas the overlay is designed for: 1080 px wide, height in proportion.
@@ -194,13 +199,13 @@ public final class OverlayRenderer {
     /// Layouts carry the words' start times, so they are kept per chunk start and timing; the sprite key
     /// only needs what the picture depends on — the style and the words with their accents.
     func layout(_ chunk: Chunk, _ style: CaptionStyle) -> CaptionPainter.Layout {
-        let words = chunk.words.map { ($0.accent ? "A" : "a") + $0.text }.joined(separator: "\u{1F}")
-        let options = project.captions.options
-        let key = "\(options.entrance.rawValue)|\(options.lineSpacing)|\(chunk.start)|" + chunk.words.map { "\($0.start)" }.joined(separator: ",") + "|" + words
+        // the hand-made line break changes the picture too
+        let words = chunk.words.map { ($0.accent ? "A" : "a") + $0.text + ($0.br == true ? "\n" : "") }.joined(separator: "\u{1F}")
+        let key = "\(options.entrance.rawValue)|\(options.lineSpacing)|\(options.fixedSize ?? 0)|\(chunk.start)|" + chunk.words.map { "\($0.start)" }.joined(separator: ",") + "|" + words
         lock.lock(); defer { lock.unlock() }
         if let l = layouts[key] { return l }
         var l = CaptionPainter.layout(chunk, style: style, options: options)
-        l.key = style.id + "|" + options.look + "|" + words
+        l.key = style.id + "|" + options.look + "|\(options.fixedSize ?? 0)|" + words
         layouts[key] = l
         return l
     }
