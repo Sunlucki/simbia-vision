@@ -62,7 +62,7 @@ struct LayerTrack: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(dropping ? 0.14 : 0.04))
+            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(dropping || job.laneDrop == .layers ? 0.16 : 0.04))
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { job.seek(scale.time(at: Double($0.location.x))) })
                 .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { job.openClipsForLayer(at: scale.time(at: Double($0.location.x))) })
@@ -88,7 +88,7 @@ struct LayerTrack: View {
             }
             .allowsHitTesting(false)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .clipShape(LaneClip(radius: 9, open: job.laneDrag == .layers))
         .dropDestination(for: URL.self) { urls, point in
             guard let url = urls.first else { return false }
             job.addLayer(url, at: scale.time(at: Double(point.x)))
@@ -104,6 +104,8 @@ private struct LayerCell: View {
     @ObservedObject private var media = MediaCache.shared
     /// The video as it was when a drag began.
     @State private var anchor: Shot?
+    /// How far down the drag is: far enough, onto the shot track.
+    @State private var dragY: CGFloat = 0
     /// How long its file runs: the right edge can't go past the footage.
     @State private var length: Double?
 
@@ -156,7 +158,8 @@ private struct LayerCell: View {
                      arrowEdge: .top) {
                 if let current = job.shot(layer.id) { ShotTools(job: job, shot: current).preferredColorScheme(.dark) }
             }
-            .help("\(layer.label ?? layer.src)\n\(clock(layer.start)) – \(clock(layer.end))")
+            .help("\(layer.label ?? layer.src)\n\(clock(layer.start)) – \(clock(layer.end))\n"
+                  + job.t("Перетащите вниз на «Шоты» — станет шотом на этом месте", "Drag down onto Shots to make it a shot there", "Glisser vers le bas sur « Plans » pour en faire un plan à cet endroit"))
 
             if width > 30 || anchor != nil {
                 HStack(spacing: 0) {
@@ -179,7 +182,14 @@ private struct LayerCell: View {
             let url = Project.resolve(layer.src, relativeTo: job.projectURL)
             length = Project.stillTypes.contains(url.pathExtension.lowercased()) ? nil : try? await AVURLAsset(url: url).load(.duration).seconds
         }
+        .offset(y: dragY)
         .onDisappear { if anchor != nil { finish() } }
+    }
+
+    /// A video dragged down by `dy` points is over the shot track: its middle past the middle of the keys track.
+    static func onShots(_ dy: CGFloat) -> Bool {
+        let h = MultiTimeline.heights
+        return h.layers / 2 + dy > h.layers + 6 + h.keys / 2
     }
 
     private func edge(_ grip: Grip) -> some View {
@@ -192,6 +202,8 @@ private struct LayerCell: View {
 
     private func finish() {
         anchor = nil
+        dragY = 0
+        job.laneDrag = nil; job.laneDrop = nil
         job.sync.holdRebuild = false
         job.rebuildIfPictureChanged()
     }
@@ -211,6 +223,10 @@ private struct LayerCell: View {
                 var v = a
                 switch grip {
                 case .body:
+                    if job.laneDrag != .layers { job.laneDrag = .layers }
+                    dragY = abs(value.translation.height) > 8 ? value.translation.height : 0
+                    let down = Self.onShots(value.translation.height)
+                    if (job.laneDrop == .shots) != down { job.laneDrop = down ? .shots : nil }
                     let s = stick(a.start + delta), e = stick(a.end + delta) - a.duration
                     v.start = max(0, abs(s - (a.start + delta)) <= abs(e - (a.start + delta)) ? s : e)
                     v.end = v.start + a.duration
@@ -228,6 +244,13 @@ private struct LayerCell: View {
                 case .body: break
                 }
             }
-            .onEnded { _ in EdgePreview.shared.clear(); finish() }
+            .onEnded { value in
+                EdgePreview.shared.clear()
+                // dropped on the shots: it becomes a shot there, over the ones under it (the drag's undo step)
+                if grip == .body, Self.onShots(value.translation.height), let now = job.shot(layer.id) {
+                    job.layerToShot(layer.id, at: now.start, undoable: false)
+                }
+                finish()
+            }
     }
 }

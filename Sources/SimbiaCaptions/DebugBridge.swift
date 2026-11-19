@@ -176,6 +176,18 @@ import SimbiaCore
         case "drag":
             guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4) else { return "drag x1 y1 x2 y2" }
             return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
+        case "sound":                          // sound <from> <to> [k]: what «+ Звук» offers there; with k, that choice put in
+            guard let a = number(1), let b = number(2) else { return "sound from to [k]" }
+            let pick = words.count > 3 ? Int(words[3]) : nil
+            Task { @MainActor in
+                let choices = await job.soundChoices(from: a, to: b)
+                job.appendLog("sound choices: " + choices.map { "\($0.title) [\($0.clip.src.split(separator: "/").last ?? "") in \(String(format: "%.2f", $0.clip.inPoint)) at \(String(format: "%.2f", $0.clip.start)) for \(String(format: "%.2f", $0.clip.duration ?? 0))]" }.joined(separator: " | "))
+                if let pick, choices.indices.contains(pick) { job.addVoice(choices[pick].clip); job.appendLog("sound added \(choices[pick].title)") }
+            }
+            return "looking"
+        case "hover":                          // hover <x> <y>: the pointer moved there, no button down
+            guard let x = number(1), let y = number(2), let window else { return "hover x y" }
+            mouse(.mouseMoved, CGPoint(x: x, y: y), flags: [], count: 0, in: window); return "hovered"
         case "release":                        // release <x> <y>: lets go of a `drag … hold`
             guard let x = number(1), let y = number(2), let window else { return "release x y" }
             mouse(.leftMouseUp, CGPoint(x: x, y: y), flags: [], count: 1, in: window); return "released"

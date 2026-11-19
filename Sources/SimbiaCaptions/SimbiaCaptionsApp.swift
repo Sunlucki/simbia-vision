@@ -400,6 +400,10 @@ struct Look: Equatable, Codable {
     @Published var musicOpen = false
     /// Where a video picked in the clip windows goes on the overlay track (opened from its empty part); nil = into a shot.
     @Published var layerAt: Double?
+    /// A clip being dragged from the shots to the overlay track or back: the track it comes from (drawn over the
+    /// others, unclipped) and the one it would land on (lit).
+    @Published var laneDrag: Lane?
+    @Published var laneDrop: Lane?
     @Published var galleryShot: String?
     @Published var galleryCategory = FootageIndex.Category.tube
     @Published var galleryPicked: FootageIndex.Moment?

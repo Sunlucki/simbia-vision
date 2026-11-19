@@ -110,7 +110,7 @@ struct MultiTimeline: View {
                                 job.seek(scale.time(at: Double(value.location.x)))
                             })
                     }
-                    ForEach(lanes, id: \.self) { track($0, scale) }
+                    ForEach(lanes, id: \.self) { lane in track(lane, scale).zIndex(job.laneDrag == lane ? 1 : 0) }
                 }
                 .frame(width: CGFloat(width), alignment: .topLeading)
             }
@@ -166,6 +166,7 @@ struct MultiTimeline: View {
             VStack(alignment: .leading, spacing: gap) {
                 PivotTrack(job: job, scale: scale)
                 AudioTrack(job: job, scale: scale, roles: [.voice]).frame(height: Self.heights.voice)
+                    .modifier(SoundOffer(job: job, scale: scale, height: Self.heights.voice))
             }
         case .captions:
             // an empty stretch over the voice: the Mac listens there and captions it
@@ -504,7 +505,7 @@ private struct ShotTrack: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             // track backgrounds let clicks through to the seek layer, so an empty spot moves the playhead
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)).allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(job.laneDrop == .shots ? 0.16 : 0.04)).allowsHitTesting(false)
             if job.project == nil, job.video != nil {
                 // A transcribed video is one long shot until it becomes a project.
                 Text(job.video?.lastPathComponent ?? "")
@@ -565,7 +566,7 @@ private struct ShotTrack: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(LaneClip(radius: 10, open: job.laneDrag == .shots))
     }
 }
 
@@ -765,6 +766,8 @@ private struct ShotCell: View {
     @ObservedObject private var media = MediaCache.shared
     /// While the shot is being dragged to a new place.
     @State private var dragX: CGFloat?
+    /// …and up: far enough, onto the overlay track.
+    @State private var dragY: CGFloat?
     /// Where a dropped shot goes, while it asks whether its voice and captions go with it.
     @State private var pendingMove: Int?
     /// The whole clip's length (nil for a still), for the strip on top that shows and slips the moment in the shot.
@@ -809,10 +812,25 @@ private struct ShotCell: View {
             .contentShape(Rectangle())
             .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
                 .onChanged { value in
-                    if dragX == nil { job.shotTools = nil }
+                    if dragX == nil { job.shotTools = nil; job.laneDrag = .shots }
                     dragX = value.translation.width
+                    dragY = value.translation.height
+                    let up = Self.onOverlay(value.translation.height)
+                    if (job.laneDrop == .layers) != up { job.laneDrop = up ? .layers : nil }
                 }
                 .onEnded { value in
+                    job.laneDrag = nil; job.laneDrop = nil
+                    // dropped on «Наложение»: it lies over the picture there, its neighbours close over its place
+                    if Self.onOverlay(value.translation.height), job.shots.count > 1 {
+                        let time = shot.start + Double(value.translation.width) * scale.secondsPerPoint
+                        let cuts = job.shots.filter { $0.id != shot.id }.flatMap { [$0.start, $0.end] }
+                        let near = cuts.min { abs($0 - time) < abs($1 - time) }
+                        let start = near.flatMap { abs($0 - time) <= scale.secondsPerPoint * 6 ? $0 : nil } ?? time
+                        dragX = nil; dragY = nil
+                        job.shotToLayer(shot.id, at: start)
+                        return
+                    }
+                    dragY = nil
                     // the shot goes where its middle was dropped; it waits there while it asks what goes with it
                     let centre = (shot.start + shot.end) / 2 + Double(value.translation.width) * scale.secondsPerPoint
                     let others = job.shots.filter { $0.id != shot.id }
@@ -847,8 +865,9 @@ private struct ShotCell: View {
         }
         .frame(width: width, height: MultiTimeline.heights.shots, alignment: .leading)
         .task(id: shot.src) { clipLength = await Self.length(Project.resolve(shot.src, relativeTo: job.projectURL)) }
-        .offset(x: dragX ?? 0)
+        .offset(x: dragX ?? 0, y: abs(dragY ?? 0) > 12 ? dragY ?? 0 : 0)
         .opacity(dragX == nil ? 1 : 0.75)
+        .onDisappear { if dragX != nil { job.laneDrag = nil; job.laneDrop = nil } }
         .zIndex(dragX == nil ? 0 : 10)
         .popover(isPresented: Binding(get: { pendingMove != nil }, set: { if !$0 { pendingMove = nil; dragX = nil } }),
                  arrowEdge: .top) {
@@ -898,6 +917,13 @@ private struct ShotCell: View {
         .frame(width: width, height: MultiTimeline.heights.shots, alignment: .top)
     }
 
+    /// A shot dragged up by `dy` points is over the overlay track: its middle past the middle of the keys track
+    /// between them.
+    static func onOverlay(_ dy: CGFloat) -> Bool {
+        let h = MultiTimeline.heights
+        return h.shots / 2 + dy < -(6 + h.keys / 2)
+    }
+
     /// A video's length, read once per clip; nil for a still.
     nonisolated private static func length(_ url: URL) async -> Double? {
         guard !Project.stillTypes.contains(url.pathExtension.lowercased()) else { return nil }
@@ -907,6 +933,7 @@ private struct ShotCell: View {
 
     private var helpText: String {
         var text = "\(shot.label ?? shot.src)\n\(clock(shot.start)) – \(clock(shot.end))\n" + job.t("Правый клик — настройки шота · двойной — заменить видео", "Right click: the shot's settings · double click: replace its video", "Clic droit : réglages du plan · double-clic : remplacer sa vidéo")
+            + "\n" + job.t("Перетащите вверх на «Наложение» — ляжет поверх, соседи закроют его место", "Drag up onto Overlay to lay it over the picture; its neighbours close over its place", "Glisser vers le haut sur « Superposition » pour la superposer ; ses voisins referment sa place")
         if shot.flagged {
             let marks: [String] = shot.issues + [shot.note ?? ""]
             text += "\n⚑ " + marks.filter { !$0.isEmpty }.joined(separator: ", ")
