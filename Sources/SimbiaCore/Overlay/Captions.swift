@@ -99,14 +99,16 @@ enum CaptionPainter {
         let spread = look == .plain && options.entrance == .karaoke ? karaokeGrow : 0
         var made: Layout
         if look.isFilm {
-            made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing)
+            made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing, size: filmSize * options.textSize)
         } else if style.twoLine {
-            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing, fixed: options.fixedSize)
+            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing, fixed: options.fixedSize,
+                            scale: options.textSize)
         } else {
             // fit(): natural width at the base size (offsetWidth is whole px), then scale to 80% of the frame
             let nat = words.reduce(0.0) { $0 + (boxWidth($1.text, setting(look, accent: $1.accent), size: base, italic: italic) * (1 + spread)).rounded() }
                 + gap(look) * base * Double(max(0, words.count - 1))
-            let size = options.fixedSize ?? (nat > 0 ? min(base * maxScale, base * room / nat) : base)
+            // the same size for all is worked out from layouts already at the track's size
+            let size = options.fixedSize ?? (nat > 0 ? min(base * maxScale, base * room / nat) : base) * options.textSize
             made = Layout(words: row(words, look: look, size: size, top: 1920 * 0.70, italic: italic, spread: spread), size: size, look: look)
         }
         made.entrance = options.entrance
@@ -170,7 +172,7 @@ enum CaptionPainter {
     /// Two lines: where the editor broke it (a word's `br`), else the break that makes the longer line shortest; one
     /// size for both — the caption's own, or `fixed` when every caption is to be the same size.
     private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1,
-                                 fixed: Double? = nil) -> Layout {
+                                 fixed: Double? = nil, scale: Double = 1) -> Layout {
         func width(_ ws: ArraySlice<ChunkWord>, _ size: Double) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, setting(look, accent: $1.accent), size: size, italic: italic) * (1 + spread) } + gap(look) * size * Double(max(0, ws.count - 1))
         }
@@ -185,7 +187,7 @@ enum CaptionPainter {
         } else {
             best = (1, width(words[...], base).rounded())
         }
-        let size = fixed ?? (best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base)
+        let size = fixed ?? (best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base) * scale
         let lines = words.count > 1 ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
         var top = 1920 * 0.66
         var out: [Word] = []
@@ -215,7 +217,7 @@ enum CaptionPainter {
     /// subtitler would (Netflix): after punctuation, before a joining word, never after an article or a preposition,
     /// the lines as even as that allows. The last line's bottom at 78% of the frame — low like a film's, above the
     /// apps' buttons and text.
-    private static func filmLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spacing: Double = 1) -> Layout {
+    private static func filmLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spacing: Double = 1, size filmSize: Double = CaptionPainter.filmSize) -> Layout {
         let s = setting(look, accent: false), space = gap(look) * filmSize
         func width(_ ws: ArraySlice<ChunkWord>) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, s, size: filmSize, italic: italic) } + space * Double(max(0, ws.count - 1))

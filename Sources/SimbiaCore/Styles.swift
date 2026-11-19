@@ -53,12 +53,16 @@ public struct CaptionOptions: Equatable, Sendable {
     public var entrance = CaptionEntrance.pop
     /// The step from one line of a caption to the next, × the style's own (two-line styles and film subtitles).
     public var lineSpacing = 1.0
+    /// The captions' size, × the style's own (1 = as designed): smaller or larger, whatever the style.
+    public var textSize = 1.0
     /// One size for every caption of the video (`CaptionTrack.sameSize`, worked out by the renderer); nil = each caption
     /// fits its own width, a short one bigger. Film subtitles have their own fixed size anyway.
     public var fixedSize: Double?
 
-    public init(uppercase: Bool = false, italic: Bool = false, accents: Bool = true, entrance: CaptionEntrance = .pop, lineSpacing: Double = 1) {
+    public init(uppercase: Bool = false, italic: Bool = false, accents: Bool = true, entrance: CaptionEntrance = .pop, lineSpacing: Double = 1,
+                textSize: Double = 1) {
         self.uppercase = uppercase; self.italic = italic; self.accents = accents; self.entrance = entrance; self.lineSpacing = lineSpacing
+        self.textSize = textSize
     }
 
     /// What the words' pictures depend on (the entrance only moves them).

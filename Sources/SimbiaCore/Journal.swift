@@ -123,7 +123,7 @@ extension Project {
         // captions
         if old.captions.style != captions.style { out.append("стиль субтитров \(old.captions.style) → \(captions.style)") }
         if old.captions.uppercase != captions.uppercase || old.captions.italic != captions.italic || old.captions.accents != captions.accents
-            || old.captions.lineSpacing != captions.lineSpacing || old.captions.entrance != captions.entrance {
+            || old.captions.lineSpacing != captions.lineSpacing || old.captions.textSize != captions.textSize || old.captions.entrance != captions.entrance {
             out.append("настройки субтитров")
         }
         let chunks = Dictionary(old.captions.chunks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })

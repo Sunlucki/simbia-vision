@@ -730,10 +730,12 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
     public var entrance: CaptionEntrance?
     /// The step between a caption's lines, × the style's own (1 = as designed).
     public var lineSpacing = 1.0
+    /// The captions' size, × the style's own (1 = as designed).
+    public var textSize = 1.0
     /// Every caption the same size — the size the widest of them fits at — instead of each its own (short ones bigger).
     public var sameSize = false
 
-    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing, sameSize }
+    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing, textSize, sameSize }
 
     public init() {}
     public init(from decoder: Decoder) throws {
@@ -746,6 +748,7 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         accents = try c.value(.accents, true)
         entrance = try c.decodeIfPresent(String.self, forKey: .entrance).flatMap(CaptionEntrance.init(rawValue:))
         lineSpacing = try c.value(.lineSpacing, 1.0)
+        textSize = try c.value(.textSize, 1.0)
         sameSize = try c.value(.sameSize, false)
         Project.fillIDs(&chunks, "c")
     }
@@ -761,11 +764,13 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         if !accents { try c.encode(false, forKey: .accents) }
         if let entrance { try c.encode(entrance.rawValue, forKey: .entrance) }
         if lineSpacing != 1 { try c.encode(lineSpacing, forKey: .lineSpacing) }
+        if textSize != 1 { try c.encode(textSize, forKey: .textSize) }
         if sameSize { try c.encode(true, forKey: .sameSize) }
     }
 
     public var options: CaptionOptions {
-        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .pop, lineSpacing: lineSpacing)
+        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .pop, lineSpacing: lineSpacing,
+                       textSize: textSize)
     }
 }
 

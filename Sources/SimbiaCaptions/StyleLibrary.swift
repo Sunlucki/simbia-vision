@@ -181,7 +181,8 @@ struct StyleLibrary: View {
         let track = job.project?.captions ?? CaptionTrack()
         // the classic presets keep these in their own look
         let classic = job.captionStyle == "legacy"
-        return HStack(spacing: 7) {
+        return VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 7) {
             option(job.t("ВСЕ ЗАГЛАВНЫЕ", "ALL CAPS", "MAJUSCULES"), on: classic ? job.look.uppercase : track.uppercase) {
                 if classic { job.edit { $0.look.uppercase.toggle() } } else { job.setCaptions { $0.uppercase.toggle() } }
             }
@@ -197,6 +198,18 @@ struct StyleLibrary: View {
                                     "Every caption the same size, the one the longest line fits at; off: short ones bigger",
                                     "Tous les sous-titres de la même taille, celle où la ligne la plus longue tient ; désactivé : les courts plus grands"))
                 }
+            }
+            Spacer(minLength: 0)
+        }
+        HStack(spacing: 7) {
+            if !classic {
+                Text(job.t("Размер", "Size", "Taille")).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                option("−", on: false) { job.setCaptions { $0.textSize = max(0.5, (($0.textSize - 0.05) * 100).rounded() / 100) } }
+                Text("\(Int((track.textSize * 100).rounded())) %").font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(abs(track.textSize - 1) < 0.001 ? Theme.muted : Theme.text)
+                    .onTapGesture(count: 2) { job.setCaptions { $0.textSize = 1 } }
+                    .help(job.t("Размер всех субтитров ролика. Двойной клик — как в стиле", "The size of every caption of the video. Double-click: as the style has it", "La taille de tous les sous-titres de la vidéo. Double-clic : valeur du style"))
+                option("+", on: false) { job.setCaptions { $0.textSize = min(1.3, (($0.textSize + 0.05) * 100).rounded() / 100) } }
                 if CaptionStyle(id: job.captionStyle)?.twoLine == true || CaptionStyle(id: job.captionStyle)?.look.isFilm == true {
                     Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 18).padding(.horizontal, 4)
                     Text(job.t("Между строк", "Line spacing", "Interligne")).font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -218,6 +231,7 @@ struct StyleLibrary: View {
                 }
             }
             Spacer(minLength: 0)
+        }
         }
         .disabled(job.project == nil && job.video == nil)
     }
