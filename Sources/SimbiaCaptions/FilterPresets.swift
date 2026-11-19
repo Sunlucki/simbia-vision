@@ -1,0 +1,241 @@
+import AppKit
+import SimbiaCore
+import SwiftUI
+
+/// The editor's own filter settings, kept to pick again in any project of the workspace: overall filters (the whole
+/// video's look) and filters over a shot. One file per workspace, `Library/Filters/presets.json` (outside a
+/// workspace, in the app's own folder), so every Mac working in the workspace sees the same ones.
+@MainActor
+final class FilterPresets: ObservableObject {
+    struct Look: Codable, Identifiable, Equatable { var id: String; var name: String; var look: ColourLook }
+    struct Filter: Codable, Identifiable, Equatable { var id: String; var name: String; var grade: Grade }
+    private struct File: Codable { var looks: [Look] = []; var filters: [Filter] = [] }
+
+    static let shared = FilterPresets()
+
+    @Published private(set) var looks: [Look] = []
+    @Published private(set) var filters: [Filter] = []
+    private var url: URL?
+
+    /// The file for this workspace (or the app's own), read again when the workspace changes.
+    func load(_ workspace: Workspace?) {
+        let file = (workspace.map { $0.root.appending(path: "Library/Filters") } ?? appDataRoot.appending(path: "Filters"))
+            .appending(path: "presets.json")
+        guard file != url else { return }
+        url = file
+        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(File.self, from: $0) } ?? File()
+        looks = saved.looks
+        filters = saved.filters
+    }
+
+    private func save() {
+        guard let url else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try? encoder.encode(File(looks: looks, filters: filters)).write(to: url, options: .atomic)
+    }
+
+    func add(look: ColourLook, name: String) -> String {
+        let id = Project.newID("pl")
+        looks.append(Look(id: id, name: name, look: look)); save(); return id
+    }
+
+    func add(filter grade: Grade, name: String) -> String {
+        let id = Project.newID("pf")
+        filters.append(Filter(id: id, name: name, grade: grade)); save(); return id
+    }
+
+    func rename(_ id: String, to name: String) {
+        if let i = looks.firstIndex(where: { $0.id == id }) { looks[i].name = name }
+        if let i = filters.firstIndex(where: { $0.id == id }) { filters[i].name = name }
+        save()
+    }
+
+    func overwrite(_ id: String, look: ColourLook? = nil, grade: Grade? = nil) {
+        if let look, let i = looks.firstIndex(where: { $0.id == id }) { looks[i].look = look }
+        if let grade, let i = filters.firstIndex(where: { $0.id == id }) { filters[i].grade = grade }
+        save()
+    }
+
+    func delete(_ id: String) {
+        looks.removeAll { $0.id == id }
+        filters.removeAll { $0.id == id }
+        save()
+    }
+
+    /// What a filter preset keeps of a grade: the adjustments and the lipstick, never a shot's match to its scene.
+    static func kept(_ g: Grade) -> Grade {
+        var k = g
+        k.on = true; k.gain = [1, 1, 1]; k.offset = [0, 0, 0]; k.match = 1; k.scene = nil
+        return k
+    }
+}
+
+extension Job {
+    /// A saved overall filter on the whole video (made if the video had none).
+    func applyLookPreset(_ preset: FilterPresets.Look) {
+        updateLook { $0 = preset.look; $0.on = true }
+        focus = .look
+    }
+
+    /// A saved filter's settings on the filter picked on the track; its place and name stay.
+    func applyFilterPreset(_ preset: FilterPresets.Filter, to id: String) {
+        updateFilter(id) { clip in
+            clip.grade = FilterPresets.kept(preset.grade)
+            if clip.label == nil || clip.label == t("Фильтр", "Filter", "Filtre") { clip.label = preset.name }
+        }
+    }
+}
+
+/// At the top of the Filters drawer: the saved filters as a strip of cells that scrolls sideways — the overall ones
+/// with the overall filter open, the shot ones with a filter picked. The first cell saves what is set now; a click on
+/// a cell puts it on; a right click renames it, writes the current settings into it or deletes it.
+struct FilterPresetStrip: View {
+    @ObservedObject var job: Job
+    @ObservedObject private var store = FilterPresets.shared
+    /// nil: the overall filter; else the filter clip the cells go on.
+    let clip: FilterClip?
+    @State private var naming = false
+    @State private var name = ""
+    @State private var renaming: String?
+
+    private struct Cell: Identifiable { let id: String; let name: String; let detail: String; let current: Bool }
+
+    var body: some View {
+        let look = job.project?.look
+        let cells: [Cell] = clip.map { clip in
+            store.filters.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.grade, job), current: FilterPresets.kept(clip.grade) == FilterPresets.kept($0.grade)) }
+        } ?? store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: look == $0.look) }
+        VStack(alignment: .leading, spacing: 8) {
+            FieldLabel(clip == nil ? job.t("Мои общие фильтры", "My overall filters", "Mes filtres généraux")
+                                   : job.t("Мои фильтры для шотов", "My shot filters", "Mes filtres de plan"))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    saveCell
+                    ForEach(cells) { cell in presetCell(cell) }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .onAppear { store.load(job.workspace) }
+        .onChange(of: job.workspace?.root) { _, _ in store.load(job.workspace) }
+    }
+
+    /// «+ Сохранить»: the current settings under a name.
+    private var saveCell: some View {
+        let empty = clip == nil && job.project?.look == nil
+        return Button {
+            name = clip?.label.flatMap { $0 == job.t("Фильтр", "Filter", "Filtre") ? nil : $0 }
+                ?? job.t("Мой фильтр", "My filter", "Mon filtre") + " \((clip == nil ? store.looks.count : store.filters.count) + 1)"
+            naming = true
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(job.t("Сохранить", "Save", "Enregistrer"), systemImage: "plus").font(.system(size: 12.5, weight: .bold))
+                Text(job.t("текущие настройки", "the current settings", "les réglages actuels")).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.6))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .padding(.horizontal, 11)
+            .frame(width: 128, height: 54, alignment: .leading)
+            .background(Color(red: 0.12, green: 0.62, blue: 0.68).opacity(0.22), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color(red: 0.6, green: 0.95, blue: 1).opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyButtonStyle())
+        .disabled(empty || job.project == nil)
+        .help(empty ? job.t("Сначала включите общий фильтр", "Switch the overall filter on first", "Activez d’abord le filtre général")
+                    : job.t("Сохранить эти настройки, чтобы выбирать их в любом проекте", "Keep these settings to pick them in any project", "Garder ces réglages pour les choisir dans n’importe quel projet"))
+        .popover(isPresented: $naming, arrowEdge: .bottom) { nameForm(title: job.t("Название фильтра", "Filter name", "Nom du filtre")) { save($0) } }
+    }
+
+    private func presetCell(_ cell: Cell) -> some View {
+        Button { apply(cell.id) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    if cell.current { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)) }
+                    Text(cell.name).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
+                }
+                Text(cell.detail).font(.system(size: 10.5).monospacedDigit()).lineLimit(1).opacity(0.65)
+            }
+            .foregroundStyle(cell.current ? Color.black.opacity(0.86) : .white)
+            .padding(.horizontal, 11)
+            .frame(width: 140, height: 54, alignment: .leading)
+            .background(cell.current ? AnyShapeStyle(selectableFill(true)) : AnyShapeStyle(Color.white.opacity(0.1)),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(cell.current ? Color.white : Theme.rowStroke, lineWidth: cell.current ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyButtonStyle())
+        .help(cell.name + "\n" + job.t("Клик — применить · правый клик — переименовать, перезаписать, удалить",
+                                       "Click to apply · right click: rename, overwrite, delete", "Clic : appliquer · clic droit : renommer, remplacer, supprimer"))
+        .contextMenu {
+            Button(job.t("Переименовать…", "Rename…", "Renommer…")) { name = cell.name; renaming = cell.id }
+            Button(job.t("Перезаписать текущими настройками", "Overwrite with the current settings", "Remplacer par les réglages actuels")) { overwrite(cell.id) }
+                .disabled(clip == nil && job.project?.look == nil)
+            Divider()
+            Button(job.t("Удалить пресет", "Delete preset", "Supprimer le préréglage"), role: .destructive) { store.delete(cell.id) }
+        }
+        .popover(isPresented: Binding(get: { renaming == cell.id }, set: { if !$0 { renaming = nil } }), arrowEdge: .bottom) {
+            nameForm(title: job.t("Новое название", "New name", "Nouveau nom")) { store.rename(cell.id, to: $0); renaming = nil }
+        }
+    }
+
+    private func nameForm(title: String, done: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+            TextField("", text: $name)
+                .textFieldStyle(.plain).font(.system(size: 14)).foregroundStyle(Theme.fieldText)
+                .padding(.horizontal, 11).frame(width: 220, height: 34)
+                .background(Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onSubmit { commit(done) }
+            Pill(job.t("Сохранить", "Save", "Enregistrer"), icon: "checkmark", primary: true) { commit(done) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(14)
+        .preferredColorScheme(.dark)
+    }
+
+    private func commit(_ done: (String) -> Void) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        done(n)
+        naming = false
+    }
+
+    private func save(_ name: String) {
+        if let clip { _ = store.add(filter: FilterPresets.kept(clip.grade), name: name) }
+        else if let look = job.project?.look { _ = store.add(look: look, name: name) }
+    }
+
+    private func overwrite(_ id: String) {
+        if let clip { store.overwrite(id, grade: FilterPresets.kept(clip.grade)) }
+        else if let look = job.project?.look { store.overwrite(id, look: look) }
+    }
+
+    private func apply(_ id: String) {
+        if let clip, let preset = store.filters.first(where: { $0.id == id }) { job.applyFilterPreset(preset, to: clip.id) }
+        else if clip == nil, let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset) }
+    }
+
+    /// A line under the name: what the preset mostly does.
+    private static func detail(_ g: Grade, _ job: Job) -> String {
+        func s(_ v: Double) -> String { let n = Int((v * 100).rounded()); return n > 0 ? "+\(n)" : "\(n)" }
+        var parts: [String] = []
+        if abs(g.exposure) > 0.005 { parts.append(job.t("ярк ", "bri ", "lum ") + s(g.exposure)) }
+        if abs(g.contrast - 1) > 0.005 { parts.append(job.t("контр ", "con ", "con ") + s(g.contrast - 1)) }
+        if abs(g.saturation - 1) > 0.005 { parts.append(job.t("нас ", "sat ", "sat ") + s(g.saturation - 1)) }
+        if abs(g.warmth) > 0.005 { parts.append(job.t("тепл ", "warm ", "chal ") + s(g.warmth)) }
+        if abs(g.tint) > 0.005 { parts.append(job.t("отт ", "tint ", "teinte ") + s(g.tint)) }
+        if g.lips > 0.005 { parts.append(job.t("помада", "lips", "lèvres")) }
+        return parts.isEmpty ? job.t("без изменений", "no change", "sans changement") : parts.joined(separator: " · ")
+    }
+
+    private static func detail(_ l: ColourLook, _ job: Job) -> String {
+        func p(_ v: Double) -> String { "\(Int((v * 100).rounded()))" }
+        var parts = [job.t("контр ", "con ", "con ") + p(l.contrast), job.t("тепл ", "warm ", "chal ") + p(l.warmth)]
+        if l.grain > 0.005 { parts.append(job.t("зерно ", "grain ", "grain ") + p(l.grain)) }
+        return parts.joined(separator: " · ")
+    }
+}

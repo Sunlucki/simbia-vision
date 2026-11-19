@@ -225,6 +225,12 @@ struct FiltersPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            // the saved ones first, in a strip that scrolls sideways: a click puts one on
+            if case .filter(let id) = job.focus, let clip = job.filterClip(id) {
+                FilterPresetStrip(job: job, clip: clip)
+            } else if job.project != nil {
+                FilterPresetStrip(job: job, clip: nil)
+            }
             if case .filter(let id) = job.focus, let clip = job.filterClip(id) {
                 FilterSettings(job: job, clip: clip)
             } else {
