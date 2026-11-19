@@ -633,11 +633,11 @@ import SimbiaCore
             case "accents": job.setCaptions { $0.accents.toggle() }
             case "entrance":
                 guard words.count > 2, let e = CaptionEntrance(rawValue: words[2]) else { return "entrance?" }
-                job.setCaptions { $0.entrance = e == .pop ? nil : e }
+                job.setCaptions { $0.entrance = e == .own ? nil : e }
             default: return "?"
             }
             let c = job.project?.captions
-            return "upper \(c?.uppercase ?? false), italic \(c?.italic ?? false), accents \(c?.accents ?? true), entrance \(c?.entrance?.rawValue ?? "pop")"
+            return "upper \(c?.uppercase ?? false), italic \(c?.italic ?? false), accents \(c?.accents ?? true), entrance \(c?.entrance?.rawValue ?? "own")"
         case "zoom":                           // the timeline's zoom and where it starts, in seconds
             guard let z = number(1) else { return "zoom <factor> [start]" }
             job.timelineZoom = z; job.timelineOffset = number(2) ?? job.timelineOffset

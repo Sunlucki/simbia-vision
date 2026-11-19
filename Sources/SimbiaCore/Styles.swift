@@ -42,7 +42,9 @@ public struct CaptionStyle: Equatable, Identifiable, Sendable {
 /// How the plain captions (s11, s12) come in: the earlier ads' pop, the same pop word by word as each is
 /// said, rising from below, a plain fade, or karaoke — the whole caption pops up dimmed, the word being said
 /// grows and glows, the words already said stay plain white.
-public enum CaptionEntrance: String, CaseIterable, Sendable { case pop, words, rise, fade, karaoke }
+/// How captions come in. `own`: as the style is designed (each style its own entrance; the plain ones pop) — what a
+/// track without a choice gets, never written to the file.
+public enum CaptionEntrance: String, CaseIterable, Sendable { case own, pop, words, rise, fade, karaoke }
 
 /// What applies to every caption whatever the style: all capitals, italic, accent words on or off, and how
 /// plain captions come in.

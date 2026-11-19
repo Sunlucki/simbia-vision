@@ -750,7 +750,7 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         uppercase = try c.value(.uppercase, false)
         italic = try c.value(.italic, false)
         accents = try c.value(.accents, true)
-        entrance = try c.decodeIfPresent(String.self, forKey: .entrance).flatMap(CaptionEntrance.init(rawValue:))
+        entrance = try c.decodeIfPresent(String.self, forKey: .entrance).flatMap(CaptionEntrance.init(rawValue:)).flatMap { $0 == .own ? nil : $0 }
         lineSpacing = try c.value(.lineSpacing, 1.0)
         textSize = try c.value(.textSize, 1.0)
         sameSize = try c.value(.sameSize, false)
@@ -773,7 +773,7 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
     }
 
     public var options: CaptionOptions {
-        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .pop, lineSpacing: lineSpacing,
+        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .own, lineSpacing: lineSpacing,
                        textSize: textSize)
     }
 }

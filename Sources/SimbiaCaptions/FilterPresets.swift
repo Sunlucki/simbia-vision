@@ -260,6 +260,7 @@ struct FilterPresetStrip: View {
     private static func detail(_ l: ColourLook, _ job: Job) -> String {
         func p(_ v: Double) -> String { "\(Int((v * 100).rounded()))" }
         var parts = [job.t("контр ", "con ", "con ") + p(l.contrast), job.t("тепл ", "warm ", "chal ") + p(l.warmth)]
+        if abs(l.brightness) > 0.005 { parts.insert(job.t("ярк ", "bri ", "lum ") + (l.brightness > 0 ? "+" : "") + p(l.brightness), at: 0) }
         if l.grain > 0.005 { parts.append(job.t("зерно ", "grain ", "grain ") + p(l.grain)) }
         return parts.joined(separator: " · ")
     }

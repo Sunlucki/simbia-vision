@@ -93,6 +93,8 @@ public struct Grade: Codable, Equatable, Sendable {
 /// generators read as one film.
 public struct ColourLook: Codable, Equatable, Sendable {
     public var on = true
+    /// −1…1: darker…brighter (±41 %, as a shot's own brightness), before the curve.
+    public var brightness = 0.0
     /// 0…1: how strong the S-curve is.
     public var contrast = 0.3
     /// Multiplier, 1 = unchanged.
@@ -123,6 +125,7 @@ public struct ColourLook: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ColourLook()
         on = try c.value(.on, d.on)
+        brightness = try c.value(.brightness, d.brightness)
         contrast = try c.value(.contrast, d.contrast)
         saturation = try c.value(.saturation, d.saturation)
         warmth = try c.value(.warmth, d.warmth)
@@ -143,7 +146,8 @@ public struct ColourLook: Codable, Equatable, Sendable {
         let n = Self.cubeSize
         var values = [Float](repeating: 0, count: n * n * n * 4)
         let s = contrast * 0.7
-        let wr = 1 + 0.08 * warmth + 0.03 * tint, wg = 1 - 0.06 * tint, wb = 1 - 0.08 * warmth + 0.03 * tint
+        let light = pow(2, brightness * 0.5)
+        let wr = (1 + 0.08 * warmth + 0.03 * tint) * light, wg = (1 - 0.06 * tint) * light, wb = (1 - 0.08 * warmth + 0.03 * tint) * light
         let floor = fade * 0.09
         func curve(_ x: Double) -> Double {
             let x = min(1, max(0, x))

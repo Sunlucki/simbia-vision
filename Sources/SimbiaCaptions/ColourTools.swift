@@ -270,6 +270,12 @@ private struct LookSettings: View {
             if l.on, look != nil {
                 Grid(horizontalSpacing: 22, verticalSpacing: 10) {
                     GridRow {
+                        ColourSlider(job: job, label: job.t("Яркость", "Brightness", "Luminosité"), value: l.brightness, range: -1...1, neutral: 0,
+                                     text: percent(l.brightness)) { v in job.updateLook(undoable: false) { $0.brightness = v } }
+                            .help(job.t("Весь ролик светлее или темнее", "The whole video lighter or darker", "Toute la vidéo plus claire ou plus sombre"))
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    }
+                    GridRow {
                         ColourSlider(job: job, label: job.t("Контраст · кривая", "Contrast · curve", "Contraste · courbe"), value: l.contrast, range: 0...1, neutral: 0,
                                      text: percent(l.contrast)) { v in job.updateLook(undoable: false) { $0.contrast = v } }
                         ColourSlider(job: job, label: job.t("Насыщенность", "Saturation"), value: l.saturation, range: 0.5...1.5, neutral: 1,

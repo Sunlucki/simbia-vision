@@ -221,13 +221,17 @@ struct StyleLibrary: View {
                     option("+", on: false) { job.setCaptions { $0.lineSpacing = min(1.4, (($0.lineSpacing + 0.05) * 100).rounded() / 100) } }
                 }
             }
-            if CaptionStyle(id: job.captionStyle)?.look == .plain {
+            if !classic {
+                // every style: as designed, or one of the plain styles' ways; for the plain ones «as designed» is the pop
+                let plain = CaptionStyle(id: job.captionStyle)?.look == .plain
+                let own: CaptionEntrance = plain ? .pop : .own
                 Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 18).padding(.horizontal, 4)
                 Text(job.t("Появление", "Comes in", "Apparition")).font(.system(size: 12)).foregroundStyle(Theme.muted)
-                ForEach(CaptionEntrance.allCases, id: \.self) { entrance in
-                    option(entranceName(entrance), on: (track.entrance ?? .pop) == entrance) {
-                        job.setCaptions { $0.entrance = entrance == .pop ? nil : entrance }
+                ForEach(CaptionEntrance.allCases.filter { !(plain && $0 == .own) }, id: \.self) { entrance in
+                    option(entranceName(entrance), on: (track.entrance ?? own) == entrance) {
+                        job.setCaptions { $0.entrance = entrance == own ? nil : entrance }
                     }
+                    .help(entrance == .own ? job.t("Анимация, с которой задуман стиль", "The animation the style was designed with", "L’animation prévue par le style") : "")
                 }
             }
             Spacer(minLength: 0)
@@ -238,6 +242,7 @@ struct StyleLibrary: View {
 
     private func entranceName(_ entrance: CaptionEntrance) -> String {
         switch entrance {
+        case .own: return job.t("Как в стиле", "As designed", "Comme le style")
         case .pop: return "Pop"
         case .words: return job.t("По словам", "Word by word", "Mot par mot")
         case .rise: return job.t("Снизу", "Rise", "Montée")
