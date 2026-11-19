@@ -212,6 +212,66 @@ private struct PictureDrag: NSViewRepresentable {
 
         /// What the corner handle turns and scales.
         private enum Handled { case sticker(StickerRef), layer(String) }
+        /// Rounding the picked video's corners by a handle inside one of its corners: which corner (signs of x and y).
+        private var rounding: (id: String, sx: Double, sy: Double)?
+
+        /// The picked video of the overlay track: its box (stage px, unturned), its turn and the radius of its corners.
+        private func roundable() -> (id: String, centre: CGPoint, box: CGSize, rotation: Double, radius: Double)? {
+            guard let h = handle(), case .layer(let id) = h.target, let v = job.layers.first(where: { $0.id == id }) else { return nil }
+            let side = min(h.box.width, h.box.height)
+            return (id, h.centre, h.box, h.rotation, min(0.5, v.transform?.corners ?? 0) * side)
+        }
+
+        /// A point given in the box's own frame (from its centre, y down) on the stage, turned with the box.
+        private func turned(_ x: Double, _ y: Double, about c: CGPoint, by degrees: Double) -> CGPoint {
+            let a = degrees * .pi / 180
+            return CGPoint(x: c.x + x * cos(a) - y * sin(a), y: c.y + x * sin(a) + y * cos(a))
+        }
+
+        /// The rounding handle: one, inside the top-left corner, as far in as the radius (a little in when the corners are
+        /// square); it rounds all four corners at once. With the corner's signs (−1 left / top).
+        private func roundKnobs() -> [(point: CGPoint, sx: Double, sy: Double)] {
+            guard let r = roundable() else { return [] }
+            let inset = max(r.radius, 22 / max(fit.scale, 0.01))
+            return [(-1.0, -1.0)].map { sx, sy in
+                (turned(sx * (r.box.width / 2 - inset), sy * (r.box.height / 2 - inset), about: r.centre, by: r.rotation), sx, sy)
+            }
+        }
+
+        /// A handle's round face with its icon drawn in the middle.
+        private func drawKnob(at q: CGPoint, diameter d: CGFloat, ring: NSColor, icon: (CGPoint) -> Void) {
+            let face = NSBezierPath(ovalIn: NSRect(x: q.x - d / 2, y: q.y - d / 2, width: d, height: d))
+            NSColor.white.setFill(); face.fill()
+            ring.setStroke(); face.lineWidth = 2; face.stroke()
+            icon(q)
+        }
+
+        /// The size handle's icon: two arrows apart, corner to corner.
+        private func sizeIcon(_ q: CGPoint) {
+            if let image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .bold)) {
+                let tinted = NSImage(size: image.size, flipped: false) { rect in
+                    image.draw(in: rect); NSColor.black.withAlphaComponent(0.85).set(); rect.fill(using: .sourceAtop); return true
+                }
+                tinted.draw(in: NSRect(x: q.x - image.size.width / 2, y: q.y - image.size.height / 2, width: image.size.width, height: image.size.height))
+            }
+        }
+
+        /// The rounding handle's icon: a rounded corner, turned to the corner it sits in.
+        private func cornerIcon(_ q: CGPoint, sx: Double, sy: Double, rotation: Double) {
+            let s: CGFloat = 4.5
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: -s, y: s))                                   // up the side, round the corner, along the top
+            path.line(to: NSPoint(x: -s, y: 0))
+            path.appendArc(withCenter: NSPoint(x: 0, y: 0), radius: s, startAngle: 180, endAngle: 270, clockwise: false)
+            path.line(to: NSPoint(x: s, y: -s))
+            var place = AffineTransform(translationByX: q.x, byY: q.y)
+            place.rotate(byDegrees: rotation)
+            place.scale(x: sx < 0 ? 1 : -1, y: sy < 0 ? 1 : -1)
+            path.transform(using: place)
+            path.lineWidth = 1.8; path.lineCapStyle = .round
+            NSColor.black.withAlphaComponent(0.85).setStroke(); path.stroke()
+        }
 
         init(job: Job) { self.job = job; super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -259,6 +319,11 @@ private struct PictureDrag: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             let point = stage(event), time = job.currentTime
+            if let r = roundable(), let k = roundKnobs().first(where: { hypot(view(point).x - view($0.point).x, view(point).y - view($0.point).y) < 11 }) {
+                rounding = (r.id, k.sx, k.sy)
+                moved = false
+                return
+            }
             if let h = handle(), hypot(view(point).x - view(h.corner).x, view(point).y - view(h.corner).y) < 14 {
                 turning = (h.target, h.centre, atan2(point.y - h.centre.y, point.x - h.centre.x),
                            max(hypot(point.x - h.centre.x, point.y - h.centre.y), 1), h.size, h.rotation)
@@ -283,6 +348,19 @@ private struct PictureDrag: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            if let corner = rounding, let r = roundable() {
+                let p = stage(event)
+                if !moved { moved = true; job.pushHistory() }
+                // the pointer in the box's own frame: how far in from the top-left corner, along the diagonal
+                let a = r.rotation * .pi / 180, dx = p.x - r.centre.x, dy = p.y - r.centre.y
+                let x = dx * cos(a) + dy * sin(a), y = -dx * sin(a) + dy * cos(a)
+                let side = min(r.box.width, r.box.height)
+                let inward = min(side / 2, max(0, ((r.box.width / 2 - corner.sx * x) + (r.box.height / 2 - corner.sy * y)) / 2))
+                let value = inward < 3 ? 0 : (inward / side * 200).rounded() / 200
+                job.setCorners(value, of: r.id, all: UserDefaults.standard.bool(forKey: "cornersForAllLayers"))
+                needsDisplay = true
+                return
+            }
             if let t = turning {
                 let p = stage(event)
                 if !moved { moved = true; job.pushHistory() }
@@ -382,6 +460,7 @@ private struct PictureDrag: NSViewRepresentable {
 
         override func mouseUp(with event: NSEvent) {
             turning = nil
+            rounding = nil
             if piece != nil { NSCursor.pop() }
             if moved, case .overlay = piece {
                 job.sync.holdRebuild = false
@@ -398,7 +477,8 @@ private struct PictureDrag: NSViewRepresentable {
             // the picked emoji (or video): its box, turned with it, and the handle that turns and scales it
             if let h = handle() {
                 let f = fit, w = h.box.width * f.scale, side = h.box.height * f.scale, c = view(h.centre)
-                let frame = NSBezierPath(rect: NSRect(x: -w / 2, y: -side / 2, width: w, height: side))
+                let radius = (roundable()?.radius ?? 0) * f.scale
+                let frame = NSBezierPath(roundedRect: NSRect(x: -w / 2, y: -side / 2, width: w, height: side), xRadius: radius, yRadius: radius)
                 var turn = AffineTransform(translationByX: c.x, byY: c.y)
                 turn.rotate(byDegrees: h.rotation)
                 frame.transform(using: turn)
@@ -407,9 +487,12 @@ private struct PictureDrag: NSViewRepresentable {
                 NSColor.white.withAlphaComponent(0.9).setStroke()
                 frame.stroke()
                 let k = view(h.corner)
-                let knob = NSBezierPath(ovalIn: NSRect(x: k.x - 7, y: k.y - 7, width: 14, height: 14))
-                NSColor.white.setFill(); knob.fill()
-                NSColor(red: 1, green: 0.3, blue: 0.55, alpha: 1).setStroke(); knob.lineWidth = 2; knob.stroke()
+                for r in roundKnobs() {                                              // rounding: all corners at once
+                    drawKnob(at: view(r.point), diameter: 18, ring: NSColor(red: 0.2, green: 0.55, blue: 1, alpha: 1)) {
+                        cornerIcon($0, sx: r.sx, sy: r.sy, rotation: h.rotation)
+                    }
+                }
+                drawKnob(at: k, diameter: 20, ring: NSColor(red: 1, green: 0.3, blue: 0.55, alpha: 1)) { sizeIcon($0) }
             }
             guard let piece, moved else { return }
             // the safe zone and the centre lines

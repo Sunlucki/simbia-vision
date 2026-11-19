@@ -177,6 +177,23 @@ import SimbiaCore
         case "drag":
             guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4) else { return "drag x1 y1 x2 y2" }
             return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
+        case "viewdrag":                       // viewdrag x1 y1 x2 y2: a drag handed straight to the view under the point (window inactive)
+            guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4), let window,
+                  let root = window.contentView else { return "viewdrag x1 y1 x2 y2" }
+            func event(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: location(CGPoint(x: x, y: y), in: window), modifierFlags: [],
+                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                   context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            }
+            guard let target = root.hitTest(root.convert(location(CGPoint(x: x1, y: y1), in: window), from: nil)),
+                  let down = event(.leftMouseDown, x1, y1) else { return "nothing there" }
+            target.mouseDown(with: down)
+            for k in 1...12 {
+                let t = Double(k) / 12
+                if let e = event(.leftMouseDragged, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t) { target.mouseDragged(with: e) }
+            }
+            if let up = event(.leftMouseUp, x2, y2) { target.mouseUp(with: up) }
+            return "viewdrag on \(type(of: target))"
         case "sound":                          // sound <from> <to> [k]: what «+ Звук» offers there; with k, that choice put in
             guard let a = number(1), let b = number(2) else { return "sound from to [k]" }
             let pick = words.count > 3 ? Int(words[3]) : nil
@@ -240,6 +257,10 @@ import SimbiaCore
         case "captionsin":                     // captionsin <from> <to>: «+ Субтитры по голосу» on that stretch
             guard let a = number(1), let b = number(2) else { return "captionsin <from> <to>" }
             job.captionsFromVoice(in: a, b); return "listening \(a)–\(b)"
+        case "corners":                        // corners <#> <0…0.5> [all]: rounded corners of a video on the overlay track (or of all)
+            guard let k = number(1).map(Int.init), job.layers.indices.contains(k), let v = number(2) else { return "corners <#> <v> [all]" }
+            job.setCorners(v, of: job.layers[k].id, all: words.contains("all"), undoable: true)
+            return job.layers.map { String(format: "%.2f", $0.transform?.corners ?? 0) }.joined(separator: " ")
         case "layertools":                     // layertools <#>: the window of a video on the overlay track
             guard parts.count > 1, let k = Int(parts[1]), let v = job.layers[safe: k] else { return "layer?" }
             job.focus = .shot(v.id); job.shotTools = v.id; return "layer tools \(v.id)"
@@ -374,6 +395,15 @@ import SimbiaCore
         case "shotcolour":                     // shotcolour <shot #> <path>: the shot window's colour part, drawn off screen
             guard words.count > 2, let k = Int(words[1]), job.shots.indices.contains(k) else { return "shotcolour <shot #> <path>" }
             let view: AnyView = AnyView(ShotColour(job: job, shot: job.shots[k]).padding(16).frame(width: 520)
+                .background(Color(white: 0.12)).environment(\.colorScheme, .dark))
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "no image" }
+            do { try png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); return "wrote" } catch { return error.localizedDescription }
+        case "layercutout":                    // layercutout <#> <path>: the overlay video window's place part, drawn off screen
+            guard words.count > 2, let k = Int(words[1]), job.layers.indices.contains(k) else { return "layercutout <#> <path>" }
+            let view: AnyView = AnyView(LayerCutout(job: job, shot: job.layers[k]).padding(16).frame(width: 520)
                 .background(Color(white: 0.12)).environment(\.colorScheme, .dark))
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2

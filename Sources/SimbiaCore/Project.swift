@@ -449,11 +449,13 @@ public struct LayerTransform: Codable, Equatable, Sendable {
     public var x = 0.0
     public var y = 0.0
     public var rotation = 0.0
+    /// Rounded corners: the radius as a share of the box's shorter side (0 = square, 0.5 = fully round ends).
+    public var corners = 0.0
 
-    enum CodingKeys: String, CodingKey { case scale, x, y, rotation }
+    enum CodingKeys: String, CodingKey { case scale, x, y, rotation, corners }
 
-    public init(scale: Double = 1, x: Double = 0, y: Double = 0, rotation: Double = 0) {
-        self.scale = scale; self.x = x; self.y = y; self.rotation = rotation
+    public init(scale: Double = 1, x: Double = 0, y: Double = 0, rotation: Double = 0, corners: Double = 0) {
+        self.scale = scale; self.x = x; self.y = y; self.rotation = rotation; self.corners = corners
     }
 
     public init(from decoder: Decoder) throws {
@@ -462,6 +464,7 @@ public struct LayerTransform: Codable, Equatable, Sendable {
         x = try c.value(.x, 0.0)
         y = try c.value(.y, 0.0)
         rotation = try c.value(.rotation, 0.0)
+        corners = try c.value(.corners, 0.0)
     }
 
     /// `rotation` is written only when the video is turned.
@@ -469,9 +472,10 @@ public struct LayerTransform: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(scale, forKey: .scale); try c.encode(x, forKey: .x); try c.encode(y, forKey: .y)
         if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+        if corners != 0 { try c.encode(corners, forKey: .corners) }
     }
 
-    public var isIdentity: Bool { abs(scale - 1) < 0.0005 && abs(x) < 0.01 && abs(y) < 0.01 && abs(rotation) < 0.01 }
+    public var isIdentity: Bool { abs(scale - 1) < 0.0005 && abs(x) < 0.01 && abs(y) < 0.01 && abs(rotation) < 0.01 && corners < 0.001 }
 
     /// The box the picture fills before it is turned, stage px (1080 wide, y down) on a stage `height` tall.
     public func box(stageHeight height: Double = 1920) -> CGRect {

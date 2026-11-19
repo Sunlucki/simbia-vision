@@ -895,11 +895,13 @@ struct ShotTools: View {
 /// A video on the overlay track, as Final Cut's Keyer and Transform on a connected clip: its screen cut out and its size
 /// and place — it then sits over the picture under it. Everything shows at once, no rebuild; the video itself can be
 /// dragged on the picture.
-private struct LayerCutout: View {
+struct LayerCutout: View {
     @ObservedObject var job: Job
     let shot: Shot
     /// «Показать маску» — in the viewer only, off again when the window closes.
     @State private var matte = false
+    /// Rounded corners go to every video of the overlay track at once (kept for the next ones too).
+    @AppStorage("cornersForAllLayers") private var cornersForAll = false
 
     static func summary(_ shot: Shot, _ job: Job) -> String {
         var parts: [String] = []
@@ -915,7 +917,7 @@ private struct LayerCutout: View {
         let key = shot.chromaKey ?? ChromaKey()
         let on = shot.chromaKey?.on ?? false
         let place = shot.transform ?? LayerTransform()
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(job.t("Вырезать фон", "Remove the background", "Supprimer l’arrière-plan")).font(.system(size: 12.5)).foregroundStyle(Theme.text)
                 Spacer()
@@ -977,6 +979,22 @@ private struct LayerCutout: View {
                     t.rotation = abs(v) < 2 ? 0 : v.rounded()                  // catches upright
                     s.transform = t.isIdentity ? nil : t
                 }
+            }
+            ColourSlider(job: job, label: job.t("Скругление углов", "Rounded corners", "Coins arrondis"), value: place.corners, range: 0...0.5, neutral: 0,
+                         text: "\(Int((place.corners * 200).rounded())) %") { v in
+                job.setCorners(v < 0.005 ? 0 : (v * 200).rounded() / 200, of: shot.id, all: cornersForAll)
+            }
+            HStack {
+                Text(job.t("Скругление ко всем наложениям", "Round every overlay video", "Arrondir toutes les vidéos en superposition"))
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.text)
+                Spacer()
+                Switch(isOn: cornersForAll) {
+                    cornersForAll.toggle()
+                    if cornersForAll { job.setCorners(place.corners, of: shot.id, all: true, undoable: true) }
+                }
+                .help(job.t("Включено — это скругление сразу у всех видео на дорожке «Наложение», и слайдер меняет их все",
+                            "On: every video on the Overlay track gets these corners, and the slider changes them all",
+                            "Activé : toutes les vidéos de la piste Superposition prennent cet arrondi, et le curseur les change toutes"))
             }
             HStack(alignment: .bottom, spacing: 10) {
                 Field(label: job.t("Сдвиг X, px", "Move X, px", "Décalage X, px")) {

@@ -552,7 +552,7 @@ enum Frame {
             return framed(matte.map(Keyer.shown) ?? CIImage(color: .white).cropped(to: source.extent)).composited(over: black)
         }
         picture = framed(picture)
-        let box = picture.extent
+        let box = picture.extent, shape = picture             // its own outline: rounded corners, turned edges
         let colour = context.colour(shot.id, at: t)
         picture = Colour.apply(picture, grade: colour.grade, filters: colour.filters, look: colour.look, size: size,
                                frame: Int((t * context.project.canvas.fps).rounded()), cube: context.cube)
@@ -560,7 +560,8 @@ enum Frame {
             picture = gaussian(picture.applyingFilter("CIColorControls", parameters: [
                 kCIInputBrightnessKey: -0.10, kCIInputSaturationKey: 0.85, kCIInputContrastKey: 1.0]), radius: 2.5, size: size)
         }
-        picture = picture.cropped(to: box)
+        // the look's grain and vignette fill the whole box: keep only what the video covers
+        picture = picture.cropped(to: box).applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: shape])
         return matte.map { Keyer.masked(picture, framed($0)) } ?? picture
     }
 

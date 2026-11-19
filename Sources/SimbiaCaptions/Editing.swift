@@ -421,6 +421,20 @@ extension Job {
         pushColour()
     }
 
+    /// Rounded corners for one video of the overlay track, or for every one of them at once (`all`).
+    func setCorners(_ value: Double, of id: String, all: Bool, undoable: Bool = false) {
+        func rounded(_ s: inout Shot) {
+            var t = s.transform ?? LayerTransform()
+            t.corners = value
+            s.transform = t.isIdentity ? nil : t
+        }
+        guard all, var p = project else { updateCutout(id, undoable: undoable, rounded); return }
+        if undoable { pushHistory() }
+        for i in p.layers.indices { rounded(&p.layers[i]) }
+        project = p
+        pushColour()
+    }
+
     /// The transform moved to `x` / `y` (stage px); one that no longer does anything is dropped.
     static func placed(_ t: LayerTransform?, x: Double, y: Double) -> LayerTransform? {
         var t = t ?? LayerTransform()
