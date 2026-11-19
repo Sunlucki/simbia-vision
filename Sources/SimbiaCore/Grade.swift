@@ -110,6 +110,9 @@ public struct ColourLook: Codable, Equatable, Sendable {
     public var grain = 0.2
     /// 0…1: the shutter angle of the motion blur as a share of a full turn (0.5 = 180°, like a film camera).
     public var motionBlur = 0.5
+    /// 0…1: lateral chromatic aberration, as a real lens has it — red drawn slightly outward and blue inward, so
+    /// contrasty edges get thin colour fringes that grow toward the frame's edges and corners (none in the middle).
+    public var chromatic = 0.0
     /// The blur goes across the cuts: a shot that ends moving fast carries its smear into the next one (fading over
     /// ~6 frames), and a shot that starts with a whip builds it up over the last 3 frames before it.
     public var cutBlur = true
@@ -129,6 +132,7 @@ public struct ColourLook: Codable, Equatable, Sendable {
         vignette = try c.value(.vignette, d.vignette)
         grain = try c.value(.grain, d.grain)
         motionBlur = try c.value(.motionBlur, d.motionBlur)
+        chromatic = try c.value(.chromatic, d.chromatic)
         cutBlur = try c.value(.cutBlur, d.cutBlur)
     }
 
@@ -168,7 +172,8 @@ public struct ColourLook: Codable, Equatable, Sendable {
     }
 
     func applied(to image: CIImage, size: CGSize, frame: Int, cube: Data) -> CIImage {
-        var out = image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": Self.cubeSize, "inputCubeData": cube])
+        var out = Self.aberrated(image, size: size, amount: chromatic)
+            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": Self.cubeSize, "inputCubeData": cube])
         if vignette > 0.001 {
             out = out.applyingFilter("CIVignetteEffect", parameters: [
                 kCIInputCenterKey: CIVector(x: size.width / 2, y: size.height / 2),
@@ -197,6 +202,50 @@ public struct ColourLook: Codable, Equatable, Sendable {
             out = gray.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: out])
         }
         return out
+    }
+}
+
+extension ColourLook {
+    /// Lateral chromatic aberration: the lens focuses red a little larger and blue a little smaller than green, so
+    /// each colour is the picture scaled about the frame's centre, faded in from a fifth of the way out — the middle
+    /// clean, fringes growing faster than the distance toward the edges. At full strength the corners part by ~0.8 %
+    /// of the half-diagonal (about 9 px at 1080×1920, a cheap zoom wide open). The parted channels are softened a touch, as the lens can't focus them either.
+    static func aberrated(_ image: CIImage, size: CGSize, amount: Double) -> CIImage {
+        guard amount > 0.001 else { return image }
+        let canvas = CGRect(origin: .zero, size: size)
+        let k = amount * 0.008
+        let soft = amount * 0.7 * Double(min(size.width, size.height)) / 1080
+        let source = image.clampedToExtent()
+        func channel(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, scale: Double) -> CIImage {
+            var c = source.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            ])
+            if scale != 1 {
+                c = c.transformed(by: CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+                    .scaledBy(x: scale, y: scale).translatedBy(x: -size.width / 2, y: -size.height / 2))
+                if soft > 0.05 { c = c.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: soft]) }
+            }
+            return c.cropped(to: canvas)
+        }
+        // each one opaque with only its own colour: the brightest of the three per component is that channel
+        let red = channel(1, 0, 0, scale: 1 + k)
+        let green = channel(0, 1, 0, scale: 1)
+        let blue = channel(0, 0, 1, scale: 1 - k)
+        let parted = green.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: red])
+            .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: blue])
+            .cropped(to: canvas)
+        // as in a lens, the middle stays clean and the fringes grow faster toward the edges than the scale alone gives
+        let half = hypot(size.width, size.height) / 2
+        let mask = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": CIVector(x: size.width / 2, y: size.height / 2),
+            "inputRadius0": half * 0.2, "inputRadius1": half,
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0), "inputColor1": CIColor(red: 1, green: 1, blue: 1),
+        ])?.outputImage?.cropped(to: canvas)
+        guard let mask else { return parted }
+        return parted.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask])
+            .cropped(to: canvas)
     }
 }
 

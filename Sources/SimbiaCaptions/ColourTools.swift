@@ -292,6 +292,14 @@ private struct LookSettings: View {
                                      text: percent(l.grain)) { v in job.updateLook(undoable: false) { $0.grain = v } }
                     }
                     GridRow {
+                        ColourSlider(job: job, label: job.t("Хроматические аберрации", "Chromatic aberration", "Aberration chromatique"), value: l.chromatic,
+                                     range: 0...1, neutral: 0, text: percent(l.chromatic)) { v in job.updateLook(undoable: false) { $0.chromatic = v } }
+                            .help(job.t("Как у настоящего объектива: красный чуть шире, синий чуть уже — тонкие цветные каймы на контрастных краях, к краям и углам кадра сильнее, в центре их нет",
+                                        "As a real lens has it: red a touch wider, blue a touch narrower — thin colour fringes on contrasty edges, stronger toward the frame's edges and corners, none in the middle",
+                                        "Comme un vrai objectif : le rouge un peu plus large, le bleu un peu plus étroit — de fines franges colorées sur les bords contrastés, plus fortes vers les bords et les coins, aucune au centre"))
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    }
+                    GridRow {
                         ColourSlider(job: job, label: job.t("Размытие движения · затвор", "Motion blur · shutter", "Flou de mouvement · obturateur"), value: l.motionBlur, range: 0...1,
                                      neutral: 0, text: "\(Int((l.motionBlur * 360).rounded()))°") { v in job.updateLook(undoable: false) { $0.motionBlur = v } }
                             .help(job.t("Как Pixel Motion Blur в After Effects: каждый пиксель размывается вдоль своего движения. 180° — как в кино. Включение и выключение пересобирает превью",
