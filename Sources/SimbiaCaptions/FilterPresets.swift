@@ -79,6 +79,17 @@ extension Job {
         focus = .look
     }
 
+    /// A saved filter's settings as a shot's own colour: its adjustments and lipstick; the shot's match to its scene
+    /// (and how much of it is used) stays.
+    func applyShotPreset(_ preset: FilterPresets.Filter, to id: String) {
+        updateGrade(id) { g in
+            let p = preset.grade
+            g.on = true
+            g.exposure = p.exposure; g.contrast = p.contrast; g.saturation = p.saturation; g.warmth = p.warmth; g.tint = p.tint
+            g.lips = p.lips; g.lipColour = p.lipColour; g.lipSoftness = p.lipSoftness; g.lipTeeth = p.lipTeeth
+        }
+    }
+
     /// A saved filter's settings on the filter picked on the track; its place and name stay.
     func applyFilterPreset(_ preset: FilterPresets.Filter, to id: String) {
         updateFilter(id) { clip in
@@ -94,8 +105,18 @@ extension Job {
 struct FilterPresetStrip: View {
     @ObservedObject var job: Job
     @ObservedObject private var store = FilterPresets.shared
-    /// nil: the overall filter; else the filter clip the cells go on.
-    let clip: FilterClip?
+    /// What the cells go on: the overall filter, a filter over a stretch, or a shot's own colour (its window).
+    enum Target { case look, filter(FilterClip), shot(Shot) }
+    let target: Target
+    /// The settings a shot preset is made from and compared with (nil: the overall filter).
+    private var grade: Grade? {
+        switch target {
+        case .look: nil
+        case .filter(let clip): clip.grade
+        case .shot(let shot): shot.grade ?? Grade()
+        }
+    }
+    private var forLook: Bool { if case .look = target { return true }; return false }
     @State private var naming = false
     @State private var name = ""
     @State private var renaming: String?
@@ -104,11 +125,11 @@ struct FilterPresetStrip: View {
 
     var body: some View {
         let look = job.project?.look
-        let cells: [Cell] = clip.map { clip in
-            store.filters.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.grade, job), current: FilterPresets.kept(clip.grade) == FilterPresets.kept($0.grade)) }
+        let cells: [Cell] = grade.map { g in
+            store.filters.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.grade, job), current: FilterPresets.kept(g) == FilterPresets.kept($0.grade)) }
         } ?? store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: look == $0.look) }
         VStack(alignment: .leading, spacing: 8) {
-            FieldLabel(clip == nil ? job.t("Мои общие фильтры", "My overall filters", "Mes filtres généraux")
+            FieldLabel(forLook ? job.t("Мои общие фильтры", "My overall filters", "Mes filtres généraux")
                                    : job.t("Мои фильтры для шотов", "My shot filters", "Mes filtres de plan"))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -124,10 +145,11 @@ struct FilterPresetStrip: View {
 
     /// «+ Сохранить»: the current settings under a name.
     private var saveCell: some View {
-        let empty = clip == nil && job.project?.look == nil
+        let empty = forLook && job.project?.look == nil
+        let clip: FilterClip? = { if case .filter(let c) = target { return c }; return nil }()
         return Button {
             name = clip?.label.flatMap { $0 == job.t("Фильтр", "Filter", "Filtre") ? nil : $0 }
-                ?? job.t("Мой фильтр", "My filter", "Mon filtre") + " \((clip == nil ? store.looks.count : store.filters.count) + 1)"
+                ?? job.t("Мой фильтр", "My filter", "Mon filtre") + " \((forLook ? store.looks.count : store.filters.count) + 1)"
             naming = true
         } label: {
             VStack(alignment: .leading, spacing: 3) {
@@ -172,7 +194,7 @@ struct FilterPresetStrip: View {
         .contextMenu {
             Button(job.t("Переименовать…", "Rename…", "Renommer…")) { name = cell.name; renaming = cell.id }
             Button(job.t("Перезаписать текущими настройками", "Overwrite with the current settings", "Remplacer par les réglages actuels")) { overwrite(cell.id) }
-                .disabled(clip == nil && job.project?.look == nil)
+                .disabled(forLook && job.project?.look == nil)
             Divider()
             Button(job.t("Удалить пресет", "Delete preset", "Supprimer le préréglage"), role: .destructive) { store.delete(cell.id) }
         }
@@ -205,18 +227,21 @@ struct FilterPresetStrip: View {
     }
 
     private func save(_ name: String) {
-        if let clip { _ = store.add(filter: FilterPresets.kept(clip.grade), name: name) }
+        if let grade { _ = store.add(filter: FilterPresets.kept(grade), name: name) }
         else if let look = job.project?.look { _ = store.add(look: look, name: name) }
     }
 
     private func overwrite(_ id: String) {
-        if let clip { store.overwrite(id, grade: FilterPresets.kept(clip.grade)) }
+        if let grade { store.overwrite(id, grade: FilterPresets.kept(grade)) }
         else if let look = job.project?.look { store.overwrite(id, look: look) }
     }
 
     private func apply(_ id: String) {
-        if let clip, let preset = store.filters.first(where: { $0.id == id }) { job.applyFilterPreset(preset, to: clip.id) }
-        else if clip == nil, let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset) }
+        switch target {
+        case .look: if let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset) }
+        case .filter(let clip): if let preset = store.filters.first(where: { $0.id == id }) { job.applyFilterPreset(preset, to: clip.id) }
+        case .shot(let shot): if let preset = store.filters.first(where: { $0.id == id }) { job.applyShotPreset(preset, to: shot.id) }
+        }
     }
 
     /// A line under the name: what the preset mostly does.

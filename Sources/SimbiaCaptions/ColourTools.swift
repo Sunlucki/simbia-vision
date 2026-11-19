@@ -121,6 +121,8 @@ struct ShotColour: View {
     var body: some View {
         let g = shot.grade ?? Grade()
         VStack(alignment: .leading, spacing: 10) {
+            // the saved shot filters, the same as under the Filters track: a click puts one on as this shot's colour
+            FilterPresetStrip(job: job, target: .shot(shot))
             HStack {
                 FieldLabel(g.scene.map { job.t("Сцена: ", "Scene: ", "Scène : ") + $0 } ?? job.t("Цвет этого шота", "This shot's colour", "Couleur de ce plan"))
                 Spacer()
@@ -227,9 +229,9 @@ struct FiltersPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             // the saved ones first, in a strip that scrolls sideways: a click puts one on
             if case .filter(let id) = job.focus, let clip = job.filterClip(id) {
-                FilterPresetStrip(job: job, clip: clip)
+                FilterPresetStrip(job: job, target: .filter(clip))
             } else if job.project != nil {
-                FilterPresetStrip(job: job, clip: nil)
+                FilterPresetStrip(job: job, target: .look)
             }
             if case .filter(let id) = job.focus, let clip = job.filterClip(id) {
                 FilterSettings(job: job, clip: clip)

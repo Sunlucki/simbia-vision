@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import AVFoundation
 import CoreImage
@@ -370,6 +371,20 @@ import SimbiaCore
         case "parword":
             guard words.count > 2, let c = cue(words[1]), let w = Int(words[2]) else { return "parword <caption> <word>" }
             job.toggleParagraph(at: c.id, word: w); return "\(job.paragraphs.count) paragraphs, \(job.cues.count) captions"
+        case "shotcolour":                     // shotcolour <shot #> <path>: the shot window's colour part, drawn off screen
+            guard words.count > 2, let k = Int(words[1]), job.shots.indices.contains(k) else { return "shotcolour <shot #> <path>" }
+            let view: AnyView = AnyView(ShotColour(job: job, shot: job.shots[k]).padding(16).frame(width: 520)
+                .background(Color(white: 0.12)).environment(\.colorScheme, .dark))
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "no image" }
+            do { try png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); return "wrote" } catch { return error.localizedDescription }
+        case "shotpreset":                     // shotpreset <shot #> <preset id>: a saved shot filter as that shot's colour
+            guard words.count > 2, let k = Int(words[1]), job.shots.indices.contains(k) else { return "shotpreset <shot #> <id>" }
+            FilterPresets.shared.load(job.workspace)
+            guard let preset = FilterPresets.shared.filters.first(where: { $0.id == words[2] }) else { return "no preset" }
+            job.applyShotPreset(preset, to: job.shots[k].id); return "applied \(preset.name)"
         case "snapshotpop":
             guard parts.count > 1 else { return "path?" }
             return snapshot(to: parts.dropFirst().joined(separator: " "), popover: true)
