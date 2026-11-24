@@ -235,6 +235,8 @@ import SimbiaCore
             case "shot": c.addShot()
             case "scene": c.addScene()
             case "mode": c.plan = words[safe: 2] != "3d"
+            case "orbit": c.orbit(Double(words[safe: 2] ?? "") ?? 0)
+            case "dolly": c.dolly(Double(words[safe: 2] ?? "") ?? 1)
             case "take": return "shot \(c.takeShot()?.path ?? "none")"
             case "view":                       // the editor's own view (the plan or 3D), drawn off screen
                 guard words.count > 2, let tiff = c.editorPicture().tiffRepresentation,

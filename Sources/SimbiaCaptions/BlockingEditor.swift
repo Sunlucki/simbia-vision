@@ -370,6 +370,58 @@ final class BlockingController: ObservableObject {
         }
     }
 
+    /// What the camera goes round and towards on the plan: the person it follows, or the point it looks at ahead of it.
+    private var around: (x: Double, z: Double)? {
+        guard let scene, let shot, let view else { return nil }
+        if let person = shot.target.flatMap({ id in scene.objects.first { $0.id == id } }) {
+            let head = BlockingScene.anchor(of: person, share: 0.925)
+            return (head.x, head.z)
+        }
+        // a free camera: the point on its line of sight beside whoever stands nearest to that line
+        let turn = view.turn * .pi / 180, fx = sin(turn), fz = -cos(turn)
+        let ahead = scene.people.compactMap { p -> (off: Double, along: Double)? in
+            let along = (p.x - view.x) * fx + (p.z - view.z) * fz
+            return along > 0.4 ? (abs((p.x - view.x) * fz - (p.z - view.z) * fx), along) : nil
+        }.min { $0.off < $1.off }
+        return BlockingScene.aim(of: view, reach: ahead?.along ?? 2.5)
+    }
+
+    /// The camera goes round what it looks at, degrees (a sideways scroll over the preview), at the same distance and
+    /// height, still looking at it.
+    func orbit(_ degrees: Double) {
+        guard let pivot = around, let shot, degrees != 0 else { return }
+        let a = degrees * .pi / 180, free = shot.target == nil
+        editKey { k in
+            let vx = k.x - pivot.x, vz = k.z - pivot.z
+            k.x = pivot.x + vx * cos(a) - vz * sin(a)
+            k.z = pivot.z + vx * sin(a) + vz * cos(a)
+            if free { k.turn += degrees }
+        }
+    }
+
+    /// The camera comes nearer to what it looks at (`factor` under 1) or goes back (an up-and-down scroll over the
+    /// preview). A shot framed by its type would only change its lens with the distance, so its framing lets go: the
+    /// picture grows and shrinks as the camera moves.
+    func dolly(_ factor: Double) {
+        guard let pivot = around, let shot, let view, factor > 0, factor != 1 else { return }
+        if shot.framing != .free {
+            let lens = view.fov
+            updateShot { $0.framing = .free }
+            editKey { $0.fov = lens }
+        }
+        editKey { k in
+            let vx = k.x - pivot.x, vz = k.z - pivot.z, far = max(0.001, hypot(vx, vz))
+            let to = min(30, max(0.35, far * factor))
+            if shot.target == nil {
+                // a free camera goes along its look, and what it looks at stays ahead of it
+                let step = far - to, a = k.turn * .pi / 180
+                k.x += sin(a) * step; k.z -= cos(a) * step
+            } else {
+                k.x = pivot.x + vx / far * to; k.z = pivot.z + vz / far * to
+            }
+        }
+    }
+
     /// The followed person back in the middle of the frame.
     func centre() { updateShot { $0.lookX = 0; $0.lookY = 0 } }
 
@@ -1067,6 +1119,18 @@ private struct BlockingCameraView: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             if last != nil { NSCursor.pop() }
             last = nil
+        }
+
+        /// Sideways: round what the camera looks at. Up and down: nearer and further.
+        override func scrollWheel(with event: NSEvent) {
+            guard let controller else { return }
+            let fine = event.hasPreciseScrollingDeltas                  // a trackpad's points, or a wheel's clicks
+            let dx = Double(event.scrollingDeltaX), dy = Double(event.scrollingDeltaY)
+            if abs(dx) > abs(dy) {
+                controller.orbit(-dx * (fine ? 0.3 : 3))
+            } else if dy != 0 {
+                controller.dolly(exp(-dy * (fine ? 0.004 : 0.05)))
+            }
         }
     }
 }
