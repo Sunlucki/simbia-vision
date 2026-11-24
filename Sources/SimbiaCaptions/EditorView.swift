@@ -98,7 +98,11 @@ struct VideoStage: View {
                 VStack { NoticeBar(job: job).padding(.horizontal, 12); Spacer() }
 
                 // a stage of the ad's pipeline is open: its picked take over the edit's picture, with the marks
-                if job.pipelineStage != .edit { PipelinePreview(job: job) }
+                if job.pipelineStage == .blocking {
+                    BlockingPreview(job: job, controller: job.blocking)                      // the scene through its camera
+                } else if job.pipelineStage != .edit {
+                    PipelinePreview(job: job)
+                }
 
                 if showsTransport, job.pipelineStage == .edit {
                     VStack {

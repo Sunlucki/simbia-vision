@@ -54,6 +54,8 @@ struct WorkspaceView: View {
                                 StageSlider(job: job).frame(height: 42)
                                 if job.pipelineStage == .edit {
                                     MultiTimeline(job: job, stretch: MultiTimeline.stretch)
+                                } else if job.pipelineStage == .blocking {
+                                    BlockingEditor(job: job, controller: job.blocking)       // the 3D stage: a real scene
                                 } else {
                                     PipelineGrid(job: job)
                                 }

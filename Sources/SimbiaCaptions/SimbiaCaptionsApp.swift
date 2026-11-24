@@ -417,6 +417,8 @@ struct Look: Equatable, Codable {
     @Published var pipelinePending: Pipeline.Verdict?
     /// The picked take is open across the whole window.
     @Published var pipelineFull = false
+    /// The 3D stage's scene and editor (`BlockingEditor`).
+    let blocking = BlockingController()
     var pipelineSignature = ""
     /// Plays a stage's clip or sound in the preview; the edit's own player keeps its place.
     let pipelinePlayer = AVPlayer()

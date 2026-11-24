@@ -15,6 +15,8 @@ cp Assets/SimbiaDocument.icns "$APP_DIR/Contents/Resources/SimbiaDocument.icns"
 cp Assets/LogoWhite.mov "$APP_DIR/Contents/Resources/LogoWhite.mov"
 cp Assets/LogoWhiteLoop.mov "$APP_DIR/Contents/Resources/LogoWhiteLoop.mov"
 cp -R Assets/Fonts "$APP_DIR/Contents/Resources/Fonts"
+# the 3D stage's low-poly people (Quaternius, CC0 — the licence lies with them)
+if [ -d Assets/Models ]; then cp -R Assets/Models "$APP_DIR/Contents/Resources/Models"; fi
 if [ -d Assets/Brand ]; then cp -R Assets/Brand "$APP_DIR/Contents/Resources/Brand"; fi
 # The engine without the window, for Claude and scripts: Portable/bin/simbia
 mkdir -p ../bin

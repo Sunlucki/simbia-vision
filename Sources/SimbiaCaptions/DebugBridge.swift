@@ -193,6 +193,30 @@ import SimbiaCore
             job.markPipeline(verdict, note: words.dropFirst(2).joined(separator: " ")); return "marked, now at \(job.pipelineItem ?? "-")"
         case "stagepress":                     // stagepress good|fix|reject|off: the mark's field opened, as a press on its icon
             job.pipelinePending = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)); return "pending \(job.pipelinePending?.rawValue ?? "-")"
+        case "block":                          // the 3D stage: block add <kind> [model] | sel <#> | set <#> x|z|y|turn|tilt|fov|h <v> | cam <#> | shot | list
+            let c = job.blocking
+            let k = Int(words[safe: 2] ?? "") ?? -1
+            switch words[safe: 1] {
+            case "add": if let kind = words[safe: 2].flatMap(BlockingScene.Kind.init(rawValue:)) { c.add(kind, named: words[safe: 2] ?? "", model: words[safe: 3]) }
+            case "sel": c.select(c.scene.objects[safe: k]?.id)
+            case "cam": if let o = c.scene.objects[safe: k] { c.look(through: o.id) }
+            case "set":
+                if let o = c.scene.objects[safe: k], let v = Double(words[safe: 4] ?? "") {
+                    c.update(o.id) { o in
+                        switch words[safe: 3] {
+                        case "x": o.x = v; case "z": o.z = v; case "y": o.y = v; case "turn": o.turn = v; case "tilt": o.tilt = v
+                        case "fov": o.fov = v; case "h": o.h = v; case "w": o.w = v; default: break
+                        }
+                    }
+                }
+            case "shot": return "shot \(c.takeShot()?.path ?? "none")"
+            case "view":                       // block view <path>: the editor's own view, drawn off screen
+                guard let path = words[safe: 2], let tiff = c.editorPicture().tiffRepresentation,
+                      let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "block view <path>" }
+                try? png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); _ = path; return "wrote"
+            default: break
+            }
+            return c.scene.objects.enumerated().map { "\($0.offset) \($0.element.kind.rawValue) «\($0.element.name)» \($0.element.x),\($0.element.y),\($0.element.z) turn \($0.element.turn)" }.joined(separator: " | ")
         case "stagefull":                      // stagefull [off]: the picked take across the whole window
             job.pipelineFull = words[safe: 1] != "off"; return "full \(job.pipelineFull)"
         case "stageconfirm":                   // stageconfirm [off]
