@@ -13,7 +13,8 @@ struct WorkspaceView: View {
             // the timeline takes the column under the header; with no drawer open its tracks grow into the room
             let timeline = max(MultiTimeline.usualHeight, proxy.size.height - 18 - 24 - 64 - 16)
             let drawer = job.drawer.map { $0.drawerHeight + 6 } ?? 0
-            let _ = (MultiTimeline.stretch = min(1.7, max(1, 1 + (timeline - MultiTimeline.usualHeight - drawer) / MultiTimeline.clipTracks)))
+            let tabs: CGFloat = job.pipelineAd != nil ? 54 : 0        // the stages' slider above the timeline
+            let _ = (MultiTimeline.stretch = min(1.7, max(1, 1 + (timeline - tabs - MultiTimeline.usualHeight - drawer) / MultiTimeline.clipTracks)))
             HStack(spacing: 24) {
                 VideoStage(job: job)
                     .frame(width: stage.width, height: stage.height)
@@ -47,7 +48,20 @@ struct WorkspaceView: View {
                 } else {
                     VStack(spacing: 16) {
                         HeaderBar(job: job).frame(height: 64)
-                        MultiTimeline(job: job, stretch: MultiTimeline.stretch).frame(height: timeline)
+                        if job.pipelineAd != nil {
+                            // the ad's stages, from the moodboard to the check; «Монтаж» is the timeline
+                            VStack(spacing: 12) {
+                                StageSlider(job: job).frame(height: 42)
+                                if job.pipelineStage == .edit {
+                                    MultiTimeline(job: job, stretch: MultiTimeline.stretch)
+                                } else {
+                                    PipelineGrid(job: job)
+                                }
+                            }
+                            .frame(height: timeline)
+                        } else {
+                            MultiTimeline(job: job, stretch: MultiTimeline.stretch).frame(height: timeline)
+                        }
                     }
                     .transition(Self.swap)
                 }

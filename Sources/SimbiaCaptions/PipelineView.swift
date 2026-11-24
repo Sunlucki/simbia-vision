@@ -1,0 +1,628 @@
+import AVFoundation
+import AppKit
+import ImageIO
+import SimbiaCore
+import SwiftUI
+
+// MARK: - The ad's stages in the app
+
+extension Pipeline.Stage {
+    @MainActor func title(_ job: Job) -> String {
+        switch self {
+        case .script: return job.t("Сценарий", "Script", "Scénario")
+        case .mood: return job.t("Мудборд", "Mood", "Ambiance")
+        case .locations: return job.t("Локации", "Locations", "Lieux")
+        case .blocking: return "3D"
+        case .cast: return job.t("Каст", "Cast", "Casting")
+        case .props: return job.t("Реквизит", "Props", "Accessoires")
+        case .voice: return job.t("Голос", "Voice", "Voix")
+        case .clips: return job.t("Клипы", "Clips", "Clips")
+        case .edit: return job.t("Монтаж", "Edit", "Montage")
+        case .check: return job.t("Проверка", "Check", "Contrôle")
+        }
+    }
+}
+
+extension Pipeline.Verdict {
+    var icon: String {
+        switch self {
+        case .good: return "hand.thumbsup.fill"
+        case .fix: return "pencil"
+        case .reject: return "trash"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .good: return Theme.done
+        case .fix: return Color(red: 1, green: 0.74, blue: 0.25)
+        case .reject: return Color(red: 1, green: 0.42, blue: 0.36)
+        }
+    }
+
+    @MainActor func title(_ job: Job) -> String {
+        switch self {
+        case .good: return job.t("Хорошо", "Good", "Bien")
+        case .fix: return job.t("Исправить", "Fix", "À corriger")
+        case .reject: return job.t("Брак", "Reject", "Rebut")
+        }
+    }
+
+    @MainActor func prompt(_ job: Job) -> String {
+        switch self {
+        case .good: return job.t("Хорошо — заметка, если нужна", "Good — a note, if any", "Bien — une note, si besoin")
+        case .fix: return job.t("Что исправить", "What to fix", "Quoi corriger")
+        case .reject: return job.t("Брак — почему", "Reject — why", "Rebut — pourquoi")
+        }
+    }
+}
+
+extension Theme {
+    /// A stage finished and confirmed, a take marked good.
+    static let done = Color(red: 0.30, green: 0.85, blue: 0.52)
+}
+
+extension Job {
+    /// The ad the open project belongs to ("VD 10 …" → "vd10"); the pipeline's folder is the workspace's.
+    var pipelineAd: String? {
+        guard workspace != nil, let url = projectURL else { return nil }
+        return Pipeline.ad(forProjectNamed: url.deletingPathExtension().lastPathComponent)
+    }
+
+    /// Looked at twice a second with the project file: a session posted a stage, or picked the marks up.
+    func refreshPipeline() {
+        guard let root = workspace?.root, let ad = pipelineAd else {
+            if board != nil { board = nil; pipelineStage = .edit; pipelineItem = nil }
+            pipelineSignature = ""
+            return
+        }
+        let signature = ad + "|" + Pipeline.signature(root: root, ad: ad)
+        guard signature != pipelineSignature else { return }
+        let first = pipelineSignature.isEmpty || board?.ad != Pipeline.slug(ad)
+        pipelineSignature = signature
+        let loaded = Pipeline.load(root: root, ad: ad)
+        if first, board?.ad != loaded.ad { pipelineStage = .edit; pipelineItem = nil; pipelineTake = nil }
+        board = loaded
+        pipelineAcks = Pipeline.acks(root: root, ad: ad)
+        if let id = pipelineItem, !loaded.items(pipelineStage).contains(where: { $0.id == id }) { pipelineItem = nil; pipelineTake = nil }
+        if pipelineStage != .edit, pipelineItem == nil { selectFirst() }
+    }
+
+    func setStage(_ stage: Pipeline.Stage) {
+        guard stage != pipelineStage else { return }
+        if stage != .edit, isPlaying { player.pause() }
+        pipelinePlayer.pause()
+        pipelineStage = stage
+        pipelineItem = nil; pipelineTake = nil
+        if stage != .edit { selectFirst() }
+    }
+
+    /// The first item still waiting for a decision, else the first.
+    private func selectFirst() {
+        guard let board else { return }
+        let items = board.items(pipelineStage)
+        if let item = items.first(where: { board.mark($0) == nil }) ?? items.first { select(item) }
+    }
+
+    func select(_ item: Pipeline.Item, take: String? = nil) {
+        pipelineItem = item.id
+        // the take the person chose before, else the one Claude recommends, else the first
+        let chosen = take ?? board?.mark(item)?.take ?? item.pick
+        pipelineTake = item.takes.first { $0.id == chosen }?.id ?? item.takes.first?.id
+        loadPipelineMedia()
+    }
+
+    var selectedPipelineItem: Pipeline.Item? {
+        guard let id = pipelineItem else { return nil }
+        return board?.items(pipelineStage).first { $0.id == id }
+    }
+
+    var selectedPipelineTake: Pipeline.Take? {
+        guard let item = selectedPipelineItem else { return nil }
+        return item.takes.first { $0.id == pipelineTake } ?? item.takes.first
+    }
+
+    /// A video or a sound goes into the preview's own player (the edit's player keeps its place).
+    private func loadPipelineMedia() {
+        pipelinePlayer.pause()
+        guard let item = selectedPipelineItem, item.kind != "image", let take = selectedPipelineTake, let board else {
+            pipelinePlayer.replaceCurrentItem(with: nil); return
+        }
+        pipelinePlayer.replaceCurrentItem(with: AVPlayerItem(url: board.url(take)))
+    }
+
+    /// The person's decision about the picked item, with the take shown and (for a clip) the moment it stands at.
+    func markPipeline(_ verdict: Pipeline.Verdict, note: String) {
+        guard let root = workspace?.root, let ad = pipelineAd, let item = selectedPipelineItem else { return }
+        let moment = item.kind == "image" ? nil : pipelinePlayer.currentTime().seconds
+        let mark = Pipeline.Mark(item: item.id, stage: pipelineStage, mark: verdict, note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 take: pipelineTake, t: moment.flatMap { $0.isFinite && $0 > 0.05 ? ($0 * 100).rounded() / 100 : nil }, version: item.version)
+        do {
+            try Pipeline.save(mark, root: root, ad: ad)
+            // a stage with something to fix is not a finished stage
+            if verdict == .fix, board?.state.confirmed[pipelineStage.rawValue] != nil { try Pipeline.confirm(pipelineStage, false, root: root, ad: ad) }
+        } catch { show(error.localizedDescription, isError: true); return }
+        refreshPipeline()
+        // on to the next one that waits
+        if let board, let next = board.items(pipelineStage).first(where: { board.mark($0) == nil }) { select(next) }
+    }
+
+    func clearPipelineMark() {
+        guard let root = workspace?.root, let ad = pipelineAd, let id = pipelineItem else { return }
+        Pipeline.removeMark(item: id, root: root, ad: ad)
+        refreshPipeline()
+    }
+
+    func confirmPipelineStage(_ on: Bool) {
+        guard let root = workspace?.root, let ad = pipelineAd else { return }
+        do { try Pipeline.confirm(pipelineStage, on, root: root, ad: ad) } catch { show(error.localizedDescription, isError: true) }
+        refreshPipeline()
+    }
+}
+
+// MARK: - The stages' slider
+
+/// One row of tabs in a glass track; the glass thumb slides to the stage picked. A stage finished and confirmed is green,
+/// one with items waiting for the person shows how many.
+struct StageSlider: View {
+    @ObservedObject var job: Job
+    @Namespace private var thumb
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Pipeline.Stage.allCases) { stage in tab(stage) }
+        }
+        .padding(4)
+        .glassBar(22)
+    }
+
+    private func tab(_ stage: Pipeline.Stage) -> some View {
+        let on = job.pipelineStage == stage
+        let done = stage != .edit && (job.board?.done(stage) ?? false)
+        let waiting = stage == .edit ? 0 : (job.board?.waiting(stage) ?? 0)
+        return Button {
+            withAnimation(Theme.settle) { job.setStage(stage) }
+        } label: {
+            HStack(spacing: 5) {
+                if done { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)) }
+                Text(stage.title(job)).lineLimit(1).minimumScaleFactor(0.75)
+                if waiting > 0 {
+                    Text("\(waiting)").font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
+                        .foregroundStyle(.black).background(Color(red: 1, green: 0.74, blue: 0.25), in: Capsule())
+                }
+            }
+            .font(.system(size: 12.5, weight: on ? .bold : .semibold))
+            .foregroundStyle(on ? (done ? Color.black : Color.black) : done ? Theme.done : Theme.text.opacity(0.82))
+            .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: 34)
+            .background {
+                if on {
+                    Capsule().fill(done ? Theme.done : Color.white)
+                        .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                        .matchedGeometryEffect(id: "thumb", in: thumb)
+                } else if done {
+                    Capsule().fill(Theme.done.opacity(0.16))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(done ? job.t("Этап завершён и подтверждён", "Finished and confirmed", "Terminé et confirmé")
+              : waiting > 0 ? job.t("Ждут твоей отметки: \(waiting)", "Waiting for you: \(waiting)", "En attente : \(waiting)") : "")
+    }
+}
+
+// MARK: - A stage in the timeline's place
+
+/// The stage's items as cards; the one picked is shown in the preview, where it is marked.
+struct PipelineGrid: View {
+    @ObservedObject var job: Job
+    /// Each card's picture as it is proportioned (width / height), known once its picture is read: a horizontal shot
+    /// is a horizontal card, never cut to a square.
+    @State private var aspects: [String: CGFloat] = [:]
+
+    var body: some View {
+        let stage = job.pipelineStage
+        let items = job.board?.items(stage) ?? []
+        VStack(alignment: .leading, spacing: 12) {
+            header(stage, items)
+            if items.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tray").font(.system(size: 28)).foregroundStyle(Theme.muted)
+                    Text(job.t("На этом этапе пока ничего нет", "Nothing on this stage yet", "Rien à cette étape pour l’instant"))
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                    Text(job.t("Сессия выложит сюда кадры и дубли — они появятся сами.", "A session posts frames and takes here — they show up by themselves.", "Une session publie ici images et prises — elles apparaissent d’elles-mêmes."))
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.muted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if let item = job.selectedPipelineItem, item.takes.count > 1 { takes(item) }
+                // in the order of the story: the start top left, the end bottom right
+                let wide = items.filter { (aspects[$0.id] ?? 0) > 1.15 }.count * 2 > items.count
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
+                        ForEach(items) { item in card(item) }
+                    }
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(LinearGradient(colors: [Theme.cardTop, Theme.cardBottom], startPoint: .top, endPoint: .bottom),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.cardStroke, lineWidth: 1))
+    }
+
+    private func header(_ stage: Pipeline.Stage, _ items: [Pipeline.Item]) -> some View {
+        let board = job.board
+        let waiting = board?.waiting(stage) ?? 0, done = board?.done(stage) ?? false
+        let fixes = items.filter { board?.mark($0)?.mark == .fix }.count
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stage.title(job)).font(.system(size: 19, weight: .bold)).foregroundStyle(Theme.text)
+                HStack(spacing: 8) {
+                    if let name = board?.stages[stage]?.name, !name.isEmpty { Text(name) }
+                    if !items.isEmpty {
+                        Text(waiting > 0 ? job.t("ждут отметки: \(waiting) из \(items.count)", "waiting: \(waiting) of \(items.count)", "en attente : \(waiting) sur \(items.count)")
+                             : fixes > 0 ? job.t("к исправлению: \(fixes)", "to fix: \(fixes)", "à corriger : \(fixes)")
+                             : job.t("всё отмечено", "all marked", "tout est noté"))
+                    }
+                    if let picked = job.pipelineAcks[stage.rawValue], let posted = board?.stages[stage]?.postedAt, picked >= posted,
+                       items.contains(where: { board?.mark($0).map { $0.at <= picked } ?? false }) {
+                        Label(job.t("сессия получила", "picked up by the session", "reçu par la session"), systemImage: "checkmark.circle")
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if done {
+                Label(job.t("Подтверждено", "Confirmed", "Confirmé"), systemImage: "checkmark.seal.fill")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.done)
+                Pill(job.t("Вернуть в работу", "Reopen", "Rouvrir"), icon: "arrow.uturn.backward") { job.confirmPipelineStage(false) }
+            } else if !items.isEmpty {
+                Pill(job.t("Всё отмечено — дальше", "All marked — go on", "Tout est noté — suite"), icon: "checkmark", primary: true) { job.confirmPipelineStage(true) }
+                    .disabled(!(board?.canConfirm(stage) ?? false) || fixes > 0)
+                    .help(fixes > 0 ? job.t("Сначала сессия должна исправить отмеченное", "The session has to fix what is marked first", "La session doit d’abord corriger ce qui est noté")
+                          : waiting > 0 ? job.t("Сначала отметь все карточки", "Mark every card first", "Notez d’abord toutes les cartes") : "")
+            }
+        }
+    }
+
+    /// The picked item's takes: the one shown in the preview, Claude's pick starred.
+    private func takes(_ item: Pipeline.Item) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text(job.t("Дубли", "Takes", "Prises")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in
+                    let on = take.id == job.pipelineTake
+                    Button { job.select(item, take: take.id) } label: {
+                        HStack(spacing: 6) {
+                            PipelineThumb(url: job.board?.url(take), kind: item.kind)
+                                .frame(width: 30, height: 40).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            Text(take.label ?? "\(k + 1)").font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                            if item.pick == take.id { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3)) }
+                        }
+                        .padding(.leading, 4).padding(.trailing, 10).frame(height: 48)
+                        .foregroundStyle(on ? Color.black : Theme.text)
+                        .background(on ? Color.white : Theme.rowFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(on ? .clear : Theme.rowStroke, lineWidth: 1))
+                    }
+                    .buttonStyle(BouncyButtonStyle())
+                    .help(item.pick == take.id ? job.t("Этот дубль советует сессия", "The session recommends this take", "La session recommande cette prise") : "")
+                }
+            }
+        }
+    }
+
+    private func card(_ item: Pipeline.Item) -> some View {
+        let on = job.pipelineItem == item.id
+        let mark = job.board?.mark(item)
+        let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
+        return Button { job.select(item) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.clear.aspectRatio(aspects[item.id] ?? (item.kind == "audio" ? 2 : 0.75), contentMode: .fit)
+                    .overlay {
+                        PipelineThumb(url: shown.flatMap { job.board?.url($0) }, kind: item.kind) { aspect in
+                            if aspects[item.id] != aspect { aspects[item.id] = aspect }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if let mark {
+                            Image(systemName: mark.mark.icon).font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 24, height: 24).background(mark.mark.tint, in: Circle()).padding(6)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if item.version > 1 {
+                            Text("v\(item.version)").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+                                .padding(.horizontal, 6).frame(height: 18).background(Color.black.opacity(0.6), in: Capsule()).padding(6)
+                        }
+                    }
+                HStack(spacing: 5) {
+                    if let scene = item.scene { Text(scene).font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.muted) }
+                    Text(item.label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                }
+                Text(mark.map { $0.note.isEmpty ? $0.mark.title(job) : $0.note } ?? job.t("ждёт тебя", "waiting for you", "en attente"))
+                    .font(.system(size: 11.5)).foregroundStyle(mark?.mark.tint ?? Color(red: 1, green: 0.74, blue: 0.25)).lineLimit(1)
+            }
+            .padding(8)
+            .background(on ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(on ? Color.white.opacity(0.85) : Theme.rowStroke, lineWidth: on ? 2 : 1))
+        }
+        .buttonStyle(BouncyButtonStyle())
+    }
+}
+
+// MARK: - The picked take in the preview
+
+/// Over the edit's picture while a stage is open: the take at full quality from the disk, and the marks under it.
+struct PipelinePreview: View {
+    @ObservedObject var job: Job
+    @State private var playing = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let item = job.selectedPipelineItem, let take = job.selectedPipelineTake, let url = job.board?.url(take) {
+                switch item.kind {
+                case "video":
+                    PipelinePlayerView(player: job.pipelinePlayer)
+                        .onTapGesture { toggle() }
+                case "audio":
+                    VStack(spacing: 14) {
+                        Image(systemName: playing ? "waveform" : "waveform.circle").font(.system(size: 60)).foregroundStyle(Theme.text)
+                            .symbolEffect(.variableColor, isActive: playing)
+                        Text(take.label ?? item.label).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                    .onTapGesture { toggle() }
+                default:
+                    PipelineImage(url: url)
+                }
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        if let scene = item.scene { Text(scene).font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted) }
+                        Text(item.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        if item.takes.count > 1, let k = item.takes.firstIndex(where: { $0.id == take.id }) {
+                            Text("· \(take.label ?? "\(k + 1)")").font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 14).frame(height: 34).glassBar(17)
+                    .padding(.top, 12)
+                    if let note = item.note, !note.isEmpty {
+                        Text(note).font(.system(size: 12)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
+                            .padding(.horizontal, 12).padding(.vertical, 7).glassBar(12).padding(.top, 6).padding(.horizontal, 12)
+                    }
+                    Spacer()
+                    if item.kind != "image" {
+                        Button { toggle() } label: {
+                            Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.black).frame(width: 46, height: 46).background(Color.white, in: Circle())
+                        }
+                        .buttonStyle(BouncyButtonStyle()).padding(.bottom, 10)
+                    }
+                    MarkBar(job: job, item: item).padding(.horizontal, 12).padding(.bottom, 12)
+                }
+            } else {
+                Text(job.t("Выбери карточку справа", "Pick a card on the right", "Choisissez une carte à droite"))
+                    .font(.system(size: 14)).foregroundStyle(Theme.muted)
+            }
+        }
+        .onChange(of: job.pipelineItem) { _, _ in playing = false }
+        .onChange(of: job.pipelineTake) { _, _ in playing = false }
+        .onDisappear { job.pipelinePlayer.pause() }
+    }
+
+    private func toggle() {
+        let player = job.pipelinePlayer
+        if playing { player.pause() } else {
+            if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration - CMTime(value: 1, timescale: 10) { player.seek(to: .zero) }
+            player.play()
+        }
+        playing.toggle()
+    }
+}
+
+/// Good · fix · reject, as icons in a row. A press opens that one across the whole width as a field for the note, with
+/// «back» (takes the press back) on its left and «confirm» on its right: nothing is recorded before the confirm.
+struct MarkBar: View {
+    @ObservedObject var job: Job
+    let item: Pipeline.Item
+    @State private var note = ""
+    @FocusState private var typing: Bool
+    @Namespace private var shape
+
+    var body: some View {
+        let current = job.board?.mark(item)
+        let pending = job.pipelinePending
+        HStack(spacing: 10) {
+            if let pending {
+                round("chevron.left", tint: nil) { close() }
+                    .help(job.t("Назад — отменить нажатие", "Back — take the press back", "Retour — annuler"))
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+                HStack(spacing: 8) {
+                    Image(systemName: pending.icon).font(.system(size: 14, weight: .bold)).foregroundStyle(pending.tint)
+                        .matchedGeometryEffect(id: pending.rawValue + "-icon", in: shape)
+                    TextField("", text: $note, prompt: Text(pending.prompt(job)).foregroundStyle(Color.white.opacity(0.5)))
+                        .textFieldStyle(.plain).font(.system(size: 13.5)).foregroundStyle(Theme.text)
+                        .focused($typing)
+                        .onSubmit { confirm(pending) }
+                        .onExitCommand { close() }
+                }
+                .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 44)
+                .glassBar(22)
+                .overlay(Capsule().stroke(pending.tint.opacity(0.7), lineWidth: 1.5))
+                .matchedGeometryEffect(id: pending.rawValue, in: shape)
+                round("checkmark", tint: pending.tint) { confirm(pending) }
+                    .help(job.t("Подтвердить (Enter)", "Confirm (Return)", "Confirmer (Entrée)"))
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+            } else {
+                Spacer(minLength: 0)
+                ForEach(Pipeline.Verdict.allCases, id: \.self) { verdict in
+                    let on = current?.mark == verdict
+                    Button { open(verdict, current) } label: {
+                        Image(systemName: verdict.icon).font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(on ? Color.black : verdict.tint)
+                            .matchedGeometryEffect(id: verdict.rawValue + "-icon", in: shape)
+                            .frame(width: 58, height: 44)
+                            .background { if on { Capsule().fill(verdict.tint) } }
+                            .glassBar(22)
+                            .matchedGeometryEffect(id: verdict.rawValue, in: shape)
+                    }
+                    .buttonStyle(BouncyButtonStyle())
+                    .help(verdict.title(job))
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .animation(Theme.settle, value: pending)
+        .onChange(of: item.id) { _, _ in job.pipelinePending = nil; note = "" }
+    }
+
+    private func round(_ icon: String, tint: Color?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14, weight: .bold))
+                .foregroundStyle(tint == nil ? Theme.text : Color.black)
+                .frame(width: 44, height: 44)
+                .background { if let tint { Circle().fill(tint) } }
+                .glassBar(22)
+        }
+        .buttonStyle(BouncyButtonStyle())
+    }
+
+    private func open(_ verdict: Pipeline.Verdict, _ current: Pipeline.Mark?) {
+        note = current?.mark == verdict ? current?.note ?? "" : ""
+        job.pipelinePending = verdict
+        typing = true
+    }
+
+    private func close() { job.pipelinePending = nil; note = ""; typing = false }
+
+    private func confirm(_ verdict: Pipeline.Verdict) {
+        job.markPipeline(verdict, note: note)
+        close()
+    }
+}
+
+// MARK: - Pictures
+
+/// A take's picture, small, for the cards: an image as it is, a video's first frame, a sound's sign.
+struct PipelineThumb: View {
+    let url: URL?
+    let kind: String
+    /// Told the picture's proportions (width / height) once it is read.
+    var onAspect: ((CGFloat) -> Void)?
+    @State private var image: NSImage?
+    @State private var missing = false
+
+    var body: some View {
+        ZStack {
+            // (the picture fills the card's box without widening it)
+            Color.white.opacity(0.06)
+                .overlay { if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) } }
+                .clipped()
+            if image != nil {
+                EmptyView()
+            } else if kind == "audio" {
+                Image(systemName: "waveform").font(.system(size: 22)).foregroundStyle(Theme.muted)
+            } else if missing {
+                VStack(spacing: 4) {
+                    Image(systemName: "questionmark.folder").font(.system(size: 20))
+                    Text("нет файла").font(.system(size: 10.5))
+                }
+                .foregroundStyle(Theme.flag)
+            }
+            if kind == "video", image != nil {
+                Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white)
+                    .frame(width: 30, height: 30).background(Color.black.opacity(0.55), in: Circle())
+            }
+        }
+        .task(id: url) {
+            image = nil; missing = false
+            guard let url, kind != "audio" else { return }
+            let found = await PipelinePictures.small(url, video: kind == "video")
+            if Task.isCancelled { return }
+            image = found; missing = found == nil
+            if let found, found.size.height > 0 { onAspect?(min(2.4, max(0.45, found.size.width / found.size.height))) }
+        }
+    }
+}
+
+/// The take's image, whole, in the preview.
+struct PipelineImage: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: url) {
+            let found = await PipelinePictures.large(url)
+            if !Task.isCancelled { image = found }
+        }
+    }
+}
+
+enum PipelinePictures {
+    nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
+
+    private static func key(_ url: URL, _ side: Int) -> NSString {
+        let stamp = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0
+        return "\(url.path)|\(side)|\(stamp)" as NSString
+    }
+
+    private static func decode(_ url: URL, side: Int) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    static func small(_ url: URL, video: Bool) async -> NSImage? {
+        let k = key(url, 420)
+        if let hit = cache.object(forKey: k) { return hit }
+        let made: NSImage?
+        if video {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 420, height: 420)
+            made = (try? await generator.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image).map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+        } else {
+            made = await Task.detached(priority: .userInitiated) { decode(url, side: 420) }.value
+        }
+        if let made { cache.setObject(made, forKey: k) }
+        return made
+    }
+
+    static func large(_ url: URL) async -> NSImage? {
+        let k = key(url, 2400)
+        if let hit = cache.object(forKey: k) { return hit }
+        let made = await Task.detached(priority: .userInitiated) { decode(url, side: 2400) }.value
+        if let made { cache.setObject(made, forKey: k) }
+        return made
+    }
+}
+
+private struct PipelinePlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> Canvas { Canvas(player: player) }
+    func updateNSView(_ view: Canvas, context: Context) { view.playerLayer.player = player }
+
+    final class Canvas: NSView {
+        let playerLayer: AVPlayerLayer
+        init(player: AVPlayer) {
+            playerLayer = AVPlayerLayer(player: player)
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer = playerLayer
+            playerLayer.videoGravity = .resizeAspect
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+}

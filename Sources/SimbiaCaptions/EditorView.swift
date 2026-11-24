@@ -97,7 +97,10 @@ struct VideoStage: View {
                 // outcomes of operations float over the top of the picture, clear of the panels
                 VStack { NoticeBar(job: job).padding(.horizontal, 12); Spacer() }
 
-                if showsTransport {
+                // a stage of the ad's pipeline is open: its picked take over the edit's picture, with the marks
+                if job.pipelineStage != .edit { PipelinePreview(job: job) }
+
+                if showsTransport, job.pipelineStage == .edit {
                     VStack {
                         Spacer()
                         TransportBar(job: job, clock: job.clock)

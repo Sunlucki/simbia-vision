@@ -90,6 +90,26 @@ enum MCPServer {
          "inputSchema": schema(["project": projectArg, "output": ["type": "string"], "workspace": workspaceArg], required: ["project"])],
         ["name": "journal", "description": "Who changed which project and what, newest first (by app = the person, by claude = Claude).",
          "inputSchema": schema(["project": ["type": "string", "description": "only this project's file name"], "limit": ["type": "integer"], "workspace": workspaceArg])],
+        ["name": "pipeline_post", "description": "Shows the person a stage of an ad's pipeline in the app (the tabs in the timeline's place): frames, takes or clips to look at, straight from the disk — nothing is uploaded. Items with an id already posted are replaced (changed takes = a new version, the person is asked again), new ones are added, others stay; `replace` makes the stage exactly these items. Times are stamped here. Answers with the stage as saved and any take files that are not on the disk.",
+         "inputSchema": schema(["ad": ["type": "string", "description": "the ad, e.g. \"VD 10\""],
+                                "stage": ["type": "string", "enum": Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue),
+                                          "description": "script, mood, locations, blocking (3D), cast, props, voice, clips, check"],
+                                "name": ["type": "string", "description": "a short line under the tab, e.g. what this version is"],
+                                "items": ["type": "array", "description": "what to look at",
+                                          "items": ["type": "object", "properties": [
+                                            "id": ["type": "string", "description": "stays the same across versions, e.g. \"s1-kitchen\""],
+                                            "scene": ["type": "string", "description": "\"S1\" or \"S1–S8\""],
+                                            "label": ["type": "string"],
+                                            "kind": ["type": "string", "enum": ["image", "video", "audio"]],
+                                            "takes": ["type": "array", "items": ["type": "object", "properties": [
+                                                "id": ["type": "string"], "path": ["type": "string", "description": "absolute, or from the workspace's folder"],
+                                                "label": ["type": "string"]], "required": ["id", "path"]]],
+                                            "pick": ["type": "string", "description": "the take you recommend"],
+                                            "note": ["type": "string", "description": "what changed in this version, plain words"],
+                                            "hide": ["type": "boolean"]], "required": ["id", "takes"]]],
+                                "replace": ["type": "boolean"], "workspace": workspaceArg], required: ["ad", "stage", "items"])],
+        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned.",
+         "inputSchema": schema(["ad": ["type": "string"], "stage": ["type": "string", "description": "only this stage"], "workspace": workspaceArg], required: ["ad"])],
         ["name": "suggest_footage", "description": "The footage index's best moments for what is said over a shot (needs the workspace's footage index).",
          "inputSchema": schema(["project": projectArg, "shot": ["type": "integer", "description": "the shot's place in time order, from 0"], "workspace": workspaceArg], required: ["project", "shot"])],
         ["name": "words", "description": "What the Mac hears in a video or sound file, word by word with times.",
@@ -219,6 +239,45 @@ enum MCPServer {
             let entries = Journal.read(inFolder: w.projects, project: a["project"] as? String, limit: (a["limit"] as? Int) ?? 30)
             let f = ISO8601DateFormatter()
             return (text(json(entries.map { ["at": f.string(from: $0.at), "project": $0.project, "revision": $0.revision, "by": $0.by, "changes": $0.changes] })), false)
+
+        case "pipeline_post":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty, let stage = (a["stage"] as? String).flatMap(Pipeline.Stage.init(rawValue:)), stage != .edit,
+                  let raw = a["items"], let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let items = try? JSONDecoder().decode([Pipeline.Item].self, from: data) else {
+                return (text("ad, stage (one of \(Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue).joined(separator: ", "))) and items [{id, takes:[{id, path}]}] are needed"), true)
+            }
+            do {
+                let posted = try Pipeline.post(stage: stage, name: a["name"] as? String, items: items, replace: a["replace"] as? Bool ?? false, root: w.root, ad: ad)
+                var lines = ["\(Pipeline.slug(ad)) · \(stage.rawValue): \(posted.file.items.count) item(s), "
+                             + posted.file.items.map { "\($0.id) v\($0.version)" }.joined(separator: ", ")]
+                if !posted.missing.isEmpty { lines.append("NOT ON THE DISK (the app shows them empty): " + posted.missing.joined(separator: ", ")) }
+                return (text(lines.joined(separator: "\n")), !posted.missing.isEmpty)
+            } catch { return (text(error.localizedDescription), true) }
+
+        case "pipeline_read":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty else { return (text("ad is needed"), true) }
+            let board = Pipeline.load(root: w.root, ad: ad)
+            let only = (a["stage"] as? String).flatMap(Pipeline.Stage.init(rawValue:))
+            let stages = Pipeline.Stage.allCases.filter { board.stages[$0] != nil && (only == nil || only == $0) }
+            let f = ISO8601DateFormatter()
+            let out: [[String: Any]] = stages.map { stage in
+                let items: [[String: Any]] = board.items(stage).map { item in
+                    var row: [String: Any] = ["id": item.id, "version": item.version]
+                    if let m = board.mark(item) {
+                        row["mark"] = m.mark.rawValue; row["note"] = m.note; row["at"] = f.string(from: m.at)
+                        if let take = m.take { row["take"] = take }
+                        if let t = m.t { row["t"] = t }
+                    } else { row["mark"] = "waiting" }
+                    return row
+                }
+                var row: [String: Any] = ["stage": stage.rawValue, "waiting": board.waiting(stage), "confirmed": board.done(stage), "items": items]
+                if let at = board.state.confirmed[stage.rawValue] { row["confirmedAt"] = f.string(from: at) }
+                return row
+            }
+            Pipeline.acknowledge(stages, root: w.root, ad: ad)
+            return (text(json(["ad": board.ad, "stages": out])), false)
 
         case "suggest_footage":
             guard let url = projectURL() else { return noProject }

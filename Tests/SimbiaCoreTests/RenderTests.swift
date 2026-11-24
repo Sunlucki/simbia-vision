@@ -155,6 +155,37 @@ final class RenderTests: XCTestCase {
         XCTAssertLessThan(middle(-0.6), middle(0) - 0.05)
     }
 
+    // MARK: Pipeline
+
+    func testPipelineStagesMarksAndOrder() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "simbia-pipeline-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func item(_ id: String, _ scene: String?, _ file: String = "a.png") -> Pipeline.Item {
+            Pipeline.Item(id: id, scene: scene, label: id, takes: [Pipeline.Take(id: "1", path: file)])
+        }
+        // posted out of order: shown by scene, start to end; no scene last
+        try Pipeline.post(stage: .mood, name: nil, items: [item("c", "S3"), item("x", nil), item("a", "S1"), item("b", "S2–S5"), item("a2", "S1")], root: root, ad: "VD 10")
+        var board = Pipeline.load(root: root, ad: "VD 10")
+        XCTAssertEqual(board.items(.mood).map(\.id), ["a", "a2", "b", "c", "x"])
+        XCTAssertEqual(board.waiting(.mood), 5)
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 10 MICRODRAMA - PAIN"), "vd10")
+
+        for i in board.items(.mood) { try Pipeline.save(Pipeline.Mark(item: i.id, stage: .mood, mark: .good, version: i.version), root: root, ad: "VD 10") }
+        board = Pipeline.load(root: root, ad: "VD 10")
+        XCTAssertTrue(board.canConfirm(.mood)); XCTAssertFalse(board.done(.mood))
+        try Pipeline.confirm(.mood, true, root: root, ad: "VD 10")
+        XCTAssertTrue(Pipeline.load(root: root, ad: "VD 10").done(.mood), "all good and confirmed: the tab is green")
+
+        // the same takes posted again: the marks stand; other takes: a new version, the person is asked again
+        try Pipeline.post(stage: .mood, name: nil, items: [item("a", "S1")], root: root, ad: "VD 10")
+        XCTAssertEqual(Pipeline.load(root: root, ad: "VD 10").waiting(.mood), 0)
+        try Pipeline.post(stage: .mood, name: nil, items: [item("a", "S1", "b.png")], root: root, ad: "VD 10")
+        board = Pipeline.load(root: root, ad: "VD 10")
+        XCTAssertEqual(board.items(.mood).first?.version, 2)
+        XCTAssertEqual(board.waiting(.mood), 1)
+        XCTAssertFalse(board.done(.mood), "a new version reopens the stage")
+    }
+
     // MARK: Memory
 
     func testABuildWithOverlayVideosLeavesMemory() throws {

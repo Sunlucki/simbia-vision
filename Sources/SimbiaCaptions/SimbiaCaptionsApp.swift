@@ -406,6 +406,18 @@ struct Look: Equatable, Codable {
     @Published var laneDrop: Lane?
     /// A caption was just moved on the picture: the preview asks whether every caption goes to the same place.
     @Published var moveAllOffer: MoveAllOffer?
+    /// The ad's pipeline (`Pipeline`): the stage open in the timeline's place (`edit` = the timeline), what the sessions
+    /// posted and the person marked, and the item and take shown in the preview.
+    @Published var pipelineStage: Pipeline.Stage = .edit
+    @Published var board: Pipeline.Board?
+    @Published var pipelineItem: String?
+    @Published var pipelineTake: String?
+    @Published var pipelineAcks: [String: Date] = [:]
+    /// The mark pressed and not confirmed yet: its field is open across the marks' row.
+    @Published var pipelinePending: Pipeline.Verdict?
+    var pipelineSignature = ""
+    /// Plays a stage's clip or sound in the preview; the edit's own player keeps its place.
+    let pipelinePlayer = AVPlayer()
     @Published var galleryShot: String?
     @Published var galleryCategory = FootageIndex.Category.tube
     @Published var galleryPicked: FootageIndex.Moment?

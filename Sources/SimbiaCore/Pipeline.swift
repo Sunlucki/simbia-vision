@@ -1,0 +1,287 @@
+import Foundation
+
+/// An ad's way from the moodboard to the final edit, kept as files in the workspace — what Claude's sessions make
+/// for each stage (frames, takes, clips) and what the person decides about them. The app shows it in the timeline's
+/// place and plays the picked take in the preview; nothing is uploaded anywhere.
+///
+///     <workspace>/Pipeline/<ad>/               one folder per ad, e.g. vd10
+///         stages/<stage>.json                  written by Claude (`pipeline_post`): the stage's items and their takes
+///         marks/<item id>.json                 written by the app: good / fix / reject, the note, the take chosen
+///         state.json                           written by the app: which stages the person confirmed, and when
+///         acks.json                            written by Claude's side (`pipeline_read`): what it has picked up
+///
+/// The two sides never write the same file, so neither can overwrite the other.
+public enum Pipeline {
+    public static let folderName = "Pipeline"
+
+    /// The stages, in the order of the work. `edit` is the timeline itself.
+    public enum Stage: String, CaseIterable, Codable, Sendable, Identifiable {
+        case script, mood, locations, blocking, cast, props, voice, clips, edit, check
+        public var id: String { rawValue }
+    }
+
+    public struct Take: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        /// The file: absolute, or from the workspace's folder.
+        public var path: String
+        public var label: String?
+
+        public init(id: String, path: String, label: String? = nil) { self.id = id; self.path = path; self.label = label }
+    }
+
+    public struct Item: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        /// "S1", "S1–S8" — what it belongs to in the script.
+        public var scene: String?
+        public var label: String
+        /// image, video or audio.
+        public var kind: String
+        public var takes: [Take]
+        /// The take Claude recommends.
+        public var pick: String?
+        /// Goes up when the takes are replaced: a mark made on an earlier version no longer counts.
+        public var version: Int
+        /// What was changed in this version, in plain words.
+        public var note: String?
+        public var hide: Bool?
+
+        public init(id: String, scene: String? = nil, label: String, kind: String = "image", takes: [Take], pick: String? = nil,
+                    version: Int = 1, note: String? = nil, hide: Bool? = nil) {
+            self.id = id; self.scene = scene; self.label = label; self.kind = kind; self.takes = takes
+            self.pick = pick; self.version = version; self.note = note; self.hide = hide
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            scene = try c.decodeIfPresent(String.self, forKey: .scene)
+            label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
+            kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "image"
+            takes = try c.decodeIfPresent([Take].self, forKey: .takes) ?? []
+            pick = try c.decodeIfPresent(String.self, forKey: .pick)
+            version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            hide = try c.decodeIfPresent(Bool.self, forKey: .hide)
+        }
+    }
+
+    /// One stage as Claude posted it.
+    public struct StageFile: Codable, Equatable, Sendable {
+        public var stage: Stage
+        /// A line under the tab's name, e.g. "версия 3 · кухня, ночь".
+        public var name: String?
+        public var items: [Item]
+        public var postedAt: Date
+
+        public init(stage: Stage, name: String? = nil, items: [Item] = [], postedAt: Date = Date()) {
+            self.stage = stage; self.name = name; self.items = items; self.postedAt = postedAt
+        }
+    }
+
+    public enum Verdict: String, Codable, Sendable, CaseIterable { case good, fix, reject }
+
+    /// What the person decided about an item.
+    public struct Mark: Codable, Equatable, Sendable {
+        public var item: String
+        public var stage: Stage
+        public var mark: Verdict
+        public var note: String
+        /// The take the person chose (and the one the note is about).
+        public var take: String?
+        /// For a video or a sound: the moment the note is about, seconds.
+        public var t: Double?
+        /// The item's version the mark was made on.
+        public var version: Int
+        public var at: Date
+
+        public init(item: String, stage: Stage, mark: Verdict, note: String = "", take: String? = nil, t: Double? = nil, version: Int, at: Date = Date()) {
+            self.item = item; self.stage = stage; self.mark = mark; self.note = note; self.take = take; self.t = t; self.version = version; self.at = at
+        }
+    }
+
+    /// The app's own record: the stages the person confirmed.
+    public struct State: Codable, Equatable, Sendable {
+        public var confirmed: [String: Date] = [:]
+        public init() {}
+    }
+
+    /// Everything about one ad, read from its folder.
+    public struct Board: Equatable, Sendable {
+        public var ad: String
+        public var folder: URL
+        public var root: URL
+        public var stages: [Stage: StageFile] = [:]
+        public var marks: [String: Mark] = [:]
+        public var state = State()
+
+        /// The stage's items in the order of the story: by scene ("S1", "S2–S5" → 1, 2), then as posted; items without a
+        /// scene after them. The app lays them out from the top left to the bottom right.
+        public func items(_ stage: Stage) -> [Item] {
+            let shown = (stages[stage]?.items ?? []).filter { $0.hide != true }
+            return shown.enumerated().sorted { a, b in
+                let x = Pipeline.sceneNumber(a.element.scene), y = Pipeline.sceneNumber(b.element.scene)
+                return x != y ? x < y : a.offset < b.offset
+            }.map(\.element)
+        }
+
+        /// The mark on an item, when it was made on the item as it is now.
+        public func mark(_ item: Item) -> Mark? {
+            guard let m = marks[item.id], m.version == item.version else { return nil }
+            return m
+        }
+
+        /// Items of the stage the person has not decided yet.
+        public func waiting(_ stage: Stage) -> Int { items(stage).filter { mark($0) == nil }.count }
+
+        /// Marked through, nothing to fix, and confirmed after the last post: the tab goes green.
+        public func done(_ stage: Stage) -> Bool {
+            guard let file = stages[stage], let at = state.confirmed[stage.rawValue], at >= file.postedAt else { return false }
+            let items = items(stage)
+            return !items.isEmpty && items.allSatisfy { mark($0).map { $0.mark != .fix } ?? false }
+        }
+
+        /// Everything is marked, so the person can confirm the stage.
+        public func canConfirm(_ stage: Stage) -> Bool {
+            let items = items(stage)
+            return !items.isEmpty && waiting(stage) == 0 && !done(stage)
+        }
+
+        public func url(_ take: Take) -> URL {
+            take.path.hasPrefix("/") ? URL(fileURLWithPath: take.path) : root.appending(path: take.path)
+        }
+    }
+
+    // MARK: Folders
+
+    /// "VD 10 MICRODRAMA - PAIN" → "vd10": the ad a project belongs to, from its name.
+    public static func ad(forProjectNamed name: String) -> String? {
+        guard let match = name.range(of: #"(?i)\bvd\s*\d+"#, options: .regularExpression) else { return nil }
+        return name[match].lowercased().filter { !$0.isWhitespace }
+    }
+
+    /// "S3", "S3–S8", "s3b" → 3; no scene → after every scene.
+    static func sceneNumber(_ scene: String?) -> Int {
+        guard let scene, let digits = scene.range(of: #"\d+"#, options: .regularExpression) else { return Int.max }
+        return Int(scene[digits]) ?? Int.max
+    }
+
+    /// An ad's name as a folder: lower case, letters and digits only ("VD 10" → "vd10").
+    public static func slug(_ ad: String) -> String {
+        ad.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+    }
+
+    public static func folder(root: URL, ad: String) -> URL {
+        root.appending(path: folderName, directoryHint: .isDirectory).appending(path: slug(ad), directoryHint: .isDirectory)
+    }
+
+    private static var decoder: JSONDecoder { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return e
+    }
+
+    private static func write<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(value).write(to: url, options: .atomic)
+    }
+
+    private static func name(_ id: String) -> String {
+        String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." ? $0 : "-" })
+    }
+
+    // MARK: Reading
+
+    /// What changes when anything in the ad's folder does (file names, sizes and dates) — cheap enough to look at often.
+    public static func signature(root: URL, ad: String) -> String {
+        let fm = FileManager.default, folder = folder(root: root, ad: ad)
+        var parts: [String] = []
+        for sub in ["stages", "marks", ""] {
+            let dir = sub.isEmpty ? folder : folder.appending(path: sub)
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])) ?? []
+            for f in files where f.pathExtension == "json" {
+                let v = try? f.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                parts.append("\(f.lastPathComponent)|\(v?.fileSize ?? 0)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+            }
+        }
+        return parts.sorted().joined(separator: ";")
+    }
+
+    public static func load(root: URL, ad: String) -> Board {
+        let fm = FileManager.default, folder = folder(root: root, ad: ad)
+        var board = Board(ad: slug(ad), folder: folder, root: root)
+        for stage in Stage.allCases {
+            let url = folder.appending(path: "stages/\(stage.rawValue).json")
+            if let data = try? Data(contentsOf: url), let file = try? decoder.decode(StageFile.self, from: data) { board.stages[stage] = file }
+        }
+        for url in (try? fm.contentsOfDirectory(at: folder.appending(path: "marks"), includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+            if let data = try? Data(contentsOf: url), let mark = try? decoder.decode(Mark.self, from: data) { board.marks[mark.item] = mark }
+        }
+        if let data = try? Data(contentsOf: folder.appending(path: "state.json")), let state = try? decoder.decode(State.self, from: data) { board.state = state }
+        return board
+    }
+
+    /// The ads that have a folder, by name.
+    public static func ads(root: URL) -> [String] {
+        let dir = root.appending(path: folderName, directoryHint: .isDirectory)
+        let found = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return found.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.lastPathComponent).sorted()
+    }
+
+    // MARK: The person's side (the app)
+
+    public static func save(_ mark: Mark, root: URL, ad: String) throws {
+        try write(mark, to: folder(root: root, ad: ad).appending(path: "marks/\(name(mark.item)).json"))
+    }
+
+    public static func removeMark(item: String, root: URL, ad: String) {
+        try? FileManager.default.removeItem(at: folder(root: root, ad: ad).appending(path: "marks/\(name(item)).json"))
+    }
+
+    public static func confirm(_ stage: Stage, _ on: Bool, root: URL, ad: String) throws {
+        let url = folder(root: root, ad: ad).appending(path: "state.json")
+        var state = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(State.self, from: $0) } ?? State()
+        state.confirmed[stage.rawValue] = on ? Date() : nil
+        try write(state, to: url)
+    }
+
+    // MARK: Claude's side (`simbia mcp`)
+
+    /// Posts a stage: items with an id already there are replaced (their version goes up when their takes changed, so
+    /// the person is asked again), new ones are added, the rest stay. `replace`: the stage becomes exactly `items`.
+    /// Returns the stage as saved and the files of its takes that are not on the disk.
+    @discardableResult
+    public static func post(stage: Stage, name: String?, items: [Item], replace: Bool = false, root: URL, ad: String) throws -> (file: StageFile, missing: [String]) {
+        let url = folder(root: root, ad: ad).appending(path: "stages/\(stage.rawValue).json")
+        var file = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(StageFile.self, from: $0) } ?? StageFile(stage: stage)
+        let before = Dictionary(file.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var merged: [Item] = replace ? [] : file.items
+        for var item in items {
+            if let old = before[item.id] {
+                // the same takes: the mark stands; other takes: a new version to look at
+                item.version = old.takes == item.takes ? old.version : old.version + 1
+            }
+            if let i = merged.firstIndex(where: { $0.id == item.id }) { merged[i] = item } else { merged.append(item) }
+        }
+        file.items = merged
+        if let name { file.name = name }
+        file.postedAt = Date()
+        try write(file, to: url)
+        let board = Board(ad: slug(ad), folder: folder(root: root, ad: ad), root: root)
+        let missing = merged.flatMap(\.takes).map { board.url($0) }.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
+        return (file, missing)
+    }
+
+    /// Notes that Claude has read the person's decisions for a stage (the app shows «получено»).
+    public static func acknowledge(_ stages: [Stage], root: URL, ad: String) {
+        let url = folder(root: root, ad: ad).appending(path: "acks.json")
+        var acks = (try? Data(contentsOf: url)).flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+        for s in stages { acks[s.rawValue] = Date() }
+        try? write(acks, to: url)
+    }
+
+    public static func acks(root: URL, ad: String) -> [String: Date] {
+        (try? Data(contentsOf: folder(root: root, ad: ad).appending(path: "acks.json"))).flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
+    }
+}

@@ -179,6 +179,22 @@ import SimbiaCore
             return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
         case "drawn":                          // frames the compositor has drawn so far (two calls a few seconds apart: the preview's fps)
             return "drawn \(SimbiaCompositor.framesDrawn) at \(String(format: "%.3f", ProcessInfo.processInfo.systemUptime))"
+        case "stage":                          // stage <script|mood|…|edit|check>: a tab of the ad's pipeline | stage: where it is
+            if let stage = words[safe: 1].flatMap(Pipeline.Stage.init(rawValue:)) { job.setStage(stage) }
+            job.refreshPipeline()
+            let b = job.board
+            return "ad \(job.pipelineAd ?? "-"), stage \(job.pipelineStage.rawValue), item \(job.pipelineItem ?? "-") take \(job.pipelineTake ?? "-"); "
+                + Pipeline.Stage.allCases.filter { b?.stages[$0] != nil }.map { "\($0.rawValue) \(b!.waiting($0))/\(b!.items($0).count)\(b!.done($0) ? " done" : "")" }.joined(separator: ", ")
+        case "stagepick":                      // stagepick <item id> [take id]
+            guard let item = job.board?.items(job.pipelineStage).first(where: { $0.id == words[safe: 1] }) else { return "no such item" }
+            job.select(item, take: words[safe: 2]); return "picked \(item.id) take \(job.pipelineTake ?? "-")"
+        case "stagemark":                      // stagemark good|fix|reject [note…]
+            guard let verdict = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)) else { return "stagemark good|fix|reject [note]" }
+            job.markPipeline(verdict, note: words.dropFirst(2).joined(separator: " ")); return "marked, now at \(job.pipelineItem ?? "-")"
+        case "stagepress":                     // stagepress good|fix|reject|off: the mark's field opened, as a press on its icon
+            job.pipelinePending = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)); return "pending \(job.pipelinePending?.rawValue ?? "-")"
+        case "stageconfirm":                   // stageconfirm [off]
+            job.confirmPipelineStage(words[safe: 1] != "off"); return "done \(job.board?.done(job.pipelineStage) ?? false)"
         case "moveall":                        // the «Все» button of the window a dragged caption brings up
             guard job.moveAllOffer != nil else { return "no offer" }
             job.moveAllCaptions(); return "moved all"
