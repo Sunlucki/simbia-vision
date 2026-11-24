@@ -32,6 +32,8 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         public var model: String?
         public var skin: String?
         public var hair: String?
+        /// A person's pose (`Pose`), nil = standing.
+        public var pose: Pose?
         public var fov: Double?
 
         public init(id: String, kind: Kind, name: String, x: Double = 0, y: Double = 0, z: Double = 0, turn: Double = 0, tilt: Double = 0,
@@ -40,6 +42,20 @@ public struct BlockingScene: Codable, Equatable, Sendable {
             self.id = id; self.kind = kind; self.name = name; self.x = x; self.y = y; self.z = z; self.turn = turn; self.tilt = tilt
             self.w = w; self.h = h; self.d = d; self.color = color; self.model = model; self.skin = skin; self.hair = hair; self.fov = fov
         }
+    }
+
+    /// How a person holds themselves.
+    public enum Pose: String, Codable, Sendable, CaseIterable {
+        case stand, sit, walk, crossed, toFace, holdOut, phone, lie
+    }
+
+    /// A line said in a shot: who (a person of the scene, by id) and what.
+    public struct Line: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        public var who: String?
+        public var text: String
+
+        public init(id: String = Project.newID("l"), who: String? = nil, text: String = "") { self.id = id; self.who = who; self.text = text }
     }
 
     /// How tight a shot frames the person its camera follows.
@@ -94,12 +110,20 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         /// While it follows someone: how far off them it looks, degrees (the person moved in the frame by hand).
         public var lookX: Double
         public var lookY: Double
+        /// What is said in the shot, in order — the captions of the edit made from the 3D shots.
+        public var lines: [Line]
         /// In time order, at least one.
         public var keys: [Key]
 
         public init(id: String, name: String, duration: Double = 4, target: String? = nil, framing: Framing = .free, keys: [Key] = [Key()]) {
             self.id = id; self.name = name; self.duration = duration; self.target = target; self.framing = framing; self.keys = keys
-            lookX = 0; lookY = 0
+            lookX = 0; lookY = 0; lines = []
+        }
+
+        /// How long the shot's lines take to say, seconds (about 2.6 words a second and a breath).
+        public var speech: Double {
+            let words = lines.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count }
+            return words == 0 ? 0 : (Double(words) / 2.6 + 0.4 * Double(lines.count) + 0.2)
         }
 
         public init(from decoder: Decoder) throws {
@@ -111,6 +135,7 @@ public struct BlockingScene: Codable, Equatable, Sendable {
             framing = try c.decodeIfPresent(Framing.self, forKey: .framing) ?? .free
             lookX = try c.decodeIfPresent(Double.self, forKey: .lookX) ?? 0
             lookY = try c.decodeIfPresent(Double.self, forKey: .lookY) ?? 0
+            lines = try c.decodeIfPresent([Line].self, forKey: .lines) ?? []
             keys = try c.decodeIfPresent([Key].self, forKey: .keys) ?? [Key()]
             if keys.isEmpty { keys = [Key()] }
         }
@@ -182,16 +207,33 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         guard let target = shot.target.flatMap({ id in scene.objects.first { $0.id == id } }) else { return k }
         let hold = shot.framing.hold
         // with no framing asked for, it looks at their head
-        let aim = (x: target.x, y: target.y + target.h * (hold?.centre ?? 0.925), z: target.z)
+        let aim = anchor(of: target, share: hold?.centre ?? 0.925)
         let dx = aim.x - k.x, dy = aim.y - k.y, dz = aim.z - k.z
         let flat = max(0.001, (dx * dx + dz * dz).squareRoot())
         k.turn = atan2(dx, -dz) * 180 / .pi + shot.lookX
         k.tilt = atan2(dy, flat) * 180 / .pi + shot.lookY
         if let hold {
             let distance = max(0.2, (flat * flat + dy * dy).squareRoot())
-            k.fov = min(100, max(6, 2 * atan(target.h * hold.span / 2 / distance) * 180 / .pi))
+            // sitting, the whole figure is shorter
+            let span = shot.framing == .wide && target.pose == .sit ? hold.span * 0.8 : hold.span
+            k.fov = min(100, max(6, 2 * atan(target.h * span / 2 / distance) * 180 / .pi))
         }
         return k
+    }
+
+    /// Where a share of a person's height is (0 = their soles, 1 = the top of their head), as they hold themselves: seated,
+    /// everything above the hips is a thigh's length lower; lying, the body runs along the floor from where they stand.
+    public static func anchor(of o: Object, share: Double) -> (x: Double, y: Double, z: Double) {
+        switch o.pose ?? .stand {
+        case .sit:
+            let drop = 0.235 * o.h
+            return (o.x, o.y + (share > 0.5 ? o.h * share - drop : o.h * share * 0.55), o.z)
+        case .lie:
+            let a = o.turn * .pi / 180, along = o.h * share
+            return (o.x + sin(a) * along, o.y + 0.16, o.z - cos(a) * along)
+        default:
+            return (o.x, o.y + o.h * share, o.z)
+        }
     }
 
     /// The point a free camera looks at on the plan: `reach` metres in front of it.

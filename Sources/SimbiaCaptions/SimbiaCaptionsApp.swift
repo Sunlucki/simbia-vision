@@ -184,6 +184,8 @@ struct Cue: Identifiable, Equatable {
     /// Moved by hand on the picture: stage px from the style's place.
     var x: Double?
     var y: Double?
+    /// Who says it (`Chunk.speaker`).
+    var speaker: String?
 }
 
 enum CaptionSplit: String, CaseIterable, Identifiable {

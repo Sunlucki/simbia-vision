@@ -793,8 +793,11 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
     /// Moved by hand on the picture: stage px (1080 wide, y down) from the style's place.
     public var x: Double?
     public var y: Double?
+    /// Who says it (a character's name) — shown above the caption in the app's preview while the edit is still an
+    /// animatic; never drawn into the export.
+    public var speaker: String?
 
-    enum CodingKeys: String, CodingKey { case id, start, end, words, paragraph, emphasis, x, y }
+    enum CodingKeys: String, CodingKey { case id, start, end, words, paragraph, emphasis, x, y, speaker }
 
     public init(id: String, start: Double, end: Double, words: [ChunkWord], paragraph: Bool = false, emphasis: Bool = false) {
         self.id = id; self.start = start; self.end = end; self.words = words; self.paragraph = paragraph; self.emphasis = emphasis
@@ -810,6 +813,7 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
         emphasis = try c.value(.emphasis, false)
         x = try c.decodeIfPresent(Double.self, forKey: .x)
         y = try c.decodeIfPresent(Double.self, forKey: .y)
+        speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
     }
 
     /// `paragraph` and `emphasis` are written only when set, so a file without them keeps its bytes.
@@ -823,6 +827,7 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
         if emphasis { try c.encode(true, forKey: .emphasis) }
         try c.encodeIfPresent(x, forKey: .x)
         try c.encodeIfPresent(y, forKey: .y)
+        try c.encodeIfPresent(speaker, forKey: .speaker)
     }
 
     public var text: String { words.map(\.text).joined(separator: " ") }

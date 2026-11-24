@@ -136,6 +136,12 @@ final class BlockingController: ObservableObject {
 
     private var names = (scene: "S", shot: "Шот", female: "Женщина", male: "Мужчина")
 
+    /// Where the shots drawn for the edit go.
+    var animaticFolder: URL? {
+        guard let root, let ad else { return nil }
+        return BlockingScene.folder(root: root, ad: ad).appending(path: "animatic", directoryHint: .isDirectory)
+    }
+
     /// Opens the ad's scenes (a first one — two people and a shot — when it has none).
     func open(root: URL, ad: String, scene: String, shot: String, female: String, male: String) {
         names = (scene, shot, female, male)
@@ -470,7 +476,7 @@ final class BlockingController: ObservableObject {
         let live = Set(scene.objects.map(\.id))
         for (id, node) in nodes where !live.contains(id) { node.removeFromParentNode(); nodes[id] = nil; built[id] = nil }
         for o in scene.objects {
-            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)"
+            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.pose?.rawValue ?? "")"
             if built[o.id] != look {
                 nodes[o.id]?.removeFromParentNode()
                 let node = Self.make(o)
@@ -660,11 +666,18 @@ final class BlockingController: ObservableObject {
         case .sphere:
             node.addChildNode(solidNode(SCNSphere(radius: o.w / 2), y: o.w / 2))
         case .person, .camera:
-            if let body = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "") {
+            if let (body, drop) = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "", pose: o.pose ?? .stand) {
                 // the models' own heights, soles on the floor (their boxes would count the hair in, and a tall hairstyle
                 // would shrink the person)
                 let tall = o.model == "male" ? 1.81 : 1.77
                 body.scale = SCNVector3(o.h / tall, o.h / tall, o.h / tall)
+                if o.pose == .lie {
+                    // on their back along the floor, the head away from where they «face»
+                    body.eulerAngles.x = -.pi / 2
+                    body.position.y = 0.13 * o.h / tall
+                } else {
+                    body.position.y = -drop * o.h / tall                 // seated: the hips come down, the feet stay on the floor
+                }
                 node.addChildNode(body)
             } else {                                              // the models are missing: a figure of simple shapes
                 node.addChildNode(solidNode(SCNCapsule(capRadius: 0.2, height: o.h * 0.86), y: o.h * 0.43))
@@ -695,7 +708,7 @@ final class BlockingController: ObservableObject {
 
     /// A low-poly person (Quaternius, CC0) from the app's resources, with a skin and a hairstyle, standing at ease (the
     /// model's own pose holds its arms straight out). "mannequin": one plain colour instead of the skin's picture.
-    private static func person(model: String, skin: String, hair: String) -> SCNNode? {
+    private static func person(model: String, skin: String, hair: String, pose: BlockingScene.Pose) -> (SCNNode, Double)? {
         guard let folder = Bundle.main.resourceURL?.appending(path: "Models/people") else { return nil }
         let male = model == "male"
         let file = folder.appending(path: male ? "Superhero_Male_FullBody.gltf" : "Superhero_Female_FullBody.gltf")
@@ -737,20 +750,68 @@ final class BlockingController: ObservableObject {
                 body.addChildNode(fitted)
             }
         }
-        // arms down: each upper arm turned from where it points towards the floor
-        for side in ["l", "r"] {
-            guard let upper = body.childNode(withName: "upperarm_\(side)", recursively: true),
-                  let lower = body.childNode(withName: "lowerarm_\(side)", recursively: true) else { continue }
-            let a = upper.worldPosition, b = lower.worldPosition
-            let along = simd_normalize(simd_float3(Float(b.x - a.x), Float(b.y - a.y), Float(b.z - a.z)))
-            let down = simd_float3(0, -1, 0)
-            let axis = simd_cross(along, down)
-            guard simd_length(axis) > 0.001 else { continue }
-            let turn = simd_quatf(angle: 72 * .pi / 180, axis: simd_normalize(axis))
-            upper.simdWorldOrientation = turn * upper.simdWorldOrientation
-        }
+        let drop = Self.pose(body, pose)
         body.enumerateHierarchy { n, _ in n.categoryBitMask = solid }
-        return body
+        return (body, drop)
+    }
+
+    /// Puts the figure's bones into a pose (the model itself stands with its arms straight out): each limb's bone is turned
+    /// to point where the pose has it. Directions are the figure's own — x out to that side, y up, z the way they face.
+    /// Returns how far the hips come down (seated), in the model's own metres.
+    private static func pose(_ body: SCNNode, _ pose: BlockingScene.Pose) -> Double {
+        func bone(_ name: String) -> SCNNode? { body.childNode(withName: name, recursively: true) }
+        /// Turns `from` so that the line to its child `to` points along `d`.
+        func point(_ from: String, _ to: String, _ d: simd_float3) {
+            guard let a = bone(from), let b = bone(to) else { return }
+            let p = a.simdWorldPosition, q = b.simdWorldPosition
+            guard simd_length(q - p) > 0.0001, simd_length(d) > 0.0001 else { return }
+            let now = simd_normalize(q - p), want = simd_normalize(d)
+            let axis = simd_cross(now, want), cosine = min(1, max(-1, simd_dot(now, want)))
+            guard simd_length(axis) > 0.0001 else { return }
+            a.simdWorldOrientation = simd_quatf(angle: acos(cosine), axis: simd_normalize(axis)) * a.simdWorldOrientation
+        }
+        /// An arm or a leg of one side: the upper bone, then the lower. `side`: "l" or "r"; x is mirrored for it.
+        func limb(_ upper: String, _ lower: String, _ end: String, _ side: String, _ u: simd_float3, _ l: simd_float3) {
+            let out: Float = (bone("upperarm_\(side)")?.simdWorldPosition.x ?? 1) >= 0 ? 1 : -1
+            point("\(upper)_\(side)", "\(lower)_\(side)", simd_float3(u.x * out, u.y, u.z))
+            point("\(lower)_\(side)", "\(end)_\(side)", simd_float3(l.x * out, l.y, l.z))
+        }
+        func arm(_ side: String, _ u: simd_float3, _ l: simd_float3) { limb("upperarm", "lowerarm", "hand", side, u, l) }
+        func leg(_ side: String, _ u: simd_float3, _ l: simd_float3) { limb("thigh", "calf", "foot", side, u, l) }
+        let down = (simd_float3(0.16, -1, 0.02), simd_float3(0.08, -1, 0.12))                 // an arm hanging at ease
+        var drop = 0.0
+        switch pose {
+        case .stand, .lie:
+            for side in ["l", "r"] { arm(side, down.0, down.1) }
+        case .sit:
+            // thighs forward, shins down, hands on the knees
+            if let thigh = bone("thigh_l"), let calf = bone("calf_l") { drop = Double(simd_length(calf.simdWorldPosition - thigh.simdWorldPosition)) * 0.97 }
+            for side in ["l", "r"] {
+                leg(side, simd_float3(0.1, -0.06, 1), simd_float3(0, -1, 0.04))
+                arm(side, simd_float3(0.14, -1, 0.3), simd_float3(-0.05, -0.45, 1))
+            }
+        case .walk:
+            // a stride: one leg forward, the other pushing off; the arms swing against the legs
+            leg("l", simd_float3(0, -1, 0.42), simd_float3(0, -1, 0.02))
+            leg("r", simd_float3(0, -1, -0.3), simd_float3(0, -0.85, -0.55))
+            arm("l", simd_float3(0.14, -1, -0.36), simd_float3(0.06, -1, 0.02))
+            arm("r", simd_float3(0.14, -1, 0.38), simd_float3(0, -0.75, 0.7))
+        case .crossed:
+            for side in ["l", "r"] { arm(side, simd_float3(0.22, -1, 0.34), simd_float3(-1, 0.1, 0.42)) }
+        case .toFace:
+            // a hand up to the lips — putting lipstick on
+            arm("l", down.0, down.1)
+            arm("r", simd_float3(0.3, -1, 0.95), simd_float3(-0.5, 1, -0.16))
+        case .holdOut:
+            // an arm held out in front — showing something to the camera
+            arm("l", down.0, down.1)
+            arm("r", simd_float3(0.2, -0.5, 1), simd_float3(0, 0.22, 1))
+        case .phone:
+            // a phone held up in front of the chest
+            arm("l", down.0, down.1)
+            arm("r", simd_float3(0.12, -1, 0.5), simd_float3(-0.4, 0.55, 0.8))
+        }
+        return drop
     }
 
     static let hairstyles = ["Hair_Long", "Hair_Buns", "Hair_SimpleParted", "Hair_Buzzed", "Hair_BuzzedFemale", ""]
@@ -989,6 +1050,11 @@ struct BlockingEditor: View {
             add("circle", job.t("Шар", "Sphere", "Sphère")) { controller.add(.sphere, named: job.t("Шар", "Sphere", "Sphère")) }
             add("rectangle.portrait", job.t("Стена", "Wall", "Mur")) { controller.add(.wall, named: job.t("Стена", "Wall", "Mur")) }
             Spacer(minLength: 0)
+            Pill(job.t("Собрать монтаж из 3D", "Make the edit from 3D", "Faire le montage depuis la 3D"), icon: "film.stack", primary: true) { job.buildAnimatic() }
+                .help(job.t("Все шоты всех сцен по порядку встают на таймлайн «Монтажа» с репликами-субтитрами — чтобы утвердить ролик до генерации. Потом видео заменяют 3D-шоты.",
+                            "Every shot of every scene goes onto the Edit's timeline in order, with its lines as captions — to approve the ad before anything is generated. The clips then take the 3D shots' places.",
+                            "Tous les plans de toutes les scènes vont sur la timeline du Montage, avec leurs répliques en sous-titres — pour valider avant de générer. Les clips remplacent ensuite les plans 3D."))
+                .disabled(job.busy)
             HStack(spacing: 2) {
                 mode(job.t("План", "Plan", "Plan"), "square.grid.3x3", on: controller.plan) { controller.plan = true }
                 mode("3D", "rotate.3d", on: !controller.plan) { controller.plan = false }
@@ -1131,6 +1197,7 @@ struct BlockingEditor: View {
                 .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
         row(job.t("Высота камеры", "Camera height", "Hauteur de la caméra"), view.y, 0.1...3.5, "%.2f м") { v in controller.setCamera { $0.y = (v * 100).rounded() / 100 } }
+        lines(shot)
         if shot.target == nil {
             row(job.t("Поворот", "Turn", "Rotation"), view.turn, -180...180, "%.0f°") { v in controller.setCamera { $0.turn = v.rounded() } }
             row(job.t("Наклон", "Tilt", "Inclinaison"), view.tilt, -60...60, "%.0f°") { v in controller.setCamera { $0.tilt = v.rounded() } }
@@ -1140,10 +1207,55 @@ struct BlockingEditor: View {
         }
     }
 
+    /// What is said in the shot: who and what — the captions of the edit made from the 3D shots.
+    @ViewBuilder private func lines(_ shot: BlockingScene.Shot) -> some View {
+        let people = controller.scene?.people ?? []
+        Text(job.t("Реплики", "Lines", "Répliques")).font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.muted).padding(.top, 2)
+        ForEach(shot.lines) { line in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Menu {
+                        ForEach(people) { p in Button(p.name) { controller.updateShot { s in if let i = s.lines.firstIndex(where: { $0.id == line.id }) { s.lines[i].who = p.id } } } }
+                        Button(job.t("Диктор", "Narrator", "Narrateur")) { controller.updateShot { s in if let i = s.lines.firstIndex(where: { $0.id == line.id }) { s.lines[i].who = nil } } }
+                    } label: {
+                        let who = people.first { $0.id == line.who }
+                        Text(who?.name ?? job.t("Диктор", "Narrator", "Narrateur")).font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(who.map { Color(nsColor: BlockingController.colour($0.color)) } ?? Theme.text)
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    Spacer(minLength: 0)
+                    Button { controller.updateShot { $0.lines.removeAll { $0.id == line.id } } } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                }
+                TextField("", text: Binding(get: { line.text }, set: { v in controller.updateShot { s in if let i = s.lines.firstIndex(where: { $0.id == line.id }) { s.lines[i].text = v } } }),
+                          prompt: Text(job.t("Что говорит", "What they say", "Ce qui est dit")).foregroundStyle(Color.white.opacity(0.4)), axis: .vertical)
+                    .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1...4)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        HStack(spacing: 8) {
+            Pill(job.t("Реплика", "Line", "Réplique"), icon: "plus") {
+                controller.updateShot { $0.lines.append(BlockingScene.Line(who: $0.lines.last?.who ?? $0.target ?? people.first?.id)) }
+            }
+            if shot.speech > shot.duration + 0.05 {
+                Pill(String(format: job.t("Длина %.1f с", "Make it %.1f s", "Durée %.1f s"), (shot.speech * 2).rounded(.up) / 2), icon: "arrow.left.and.right") {
+                    controller.updateShot { $0.duration = ($0.speech * 2).rounded(.up) / 2 }
+                }
+                .help(job.t("Реплики не помещаются в длину шота — удлинить шот под текст", "The lines don't fit the shot — lengthen it to the text", "Les répliques dépassent le plan — l’allonger au texte"))
+            }
+        }
+    }
+
     @ViewBuilder private func thing(_ o: BlockingScene.Object) -> some View {
         name(o.name) { v in controller.update(o.id) { $0.name = v } }
         row(job.t("Поворот", "Turn", "Rotation"), o.turn, -180...180, "%.0f°") { v in controller.update(o.id) { $0.turn = v.rounded() } }
         if o.kind == .person {
+            choice(job.t("Поза", "Pose", "Pose"), BlockingScene.Pose.allCases.map { ($0.rawValue, poseName($0)) }, (o.pose ?? .stand).rawValue) { v in
+                controller.update(o.id) { $0.pose = BlockingScene.Pose(rawValue: v) }
+            }
             row(job.t("Рост", "Height", "Taille"), o.h, 1.2...2.1, "%.2f м") { v in controller.update(o.id) { $0.h = (v * 100).rounded() / 100 } }
             choice(job.t("Кто", "Who", "Qui"), [("female", job.t("Женщина", "Woman", "Femme")), ("male", job.t("Мужчина", "Man", "Homme"))], o.model ?? "female") { v in
                 controller.update(o.id) { $0.model = v }
@@ -1165,6 +1277,19 @@ struct BlockingEditor: View {
         HStack(spacing: 8) {
             Pill(job.t("Копия", "Duplicate", "Dupliquer"), icon: "plus.square.on.square") { controller.duplicate(o.id) }
             Pill(job.t("Удалить", "Delete", "Supprimer"), icon: "trash", destructive: true) { controller.delete(o.id) }
+        }
+    }
+
+    private func poseName(_ pose: BlockingScene.Pose) -> String {
+        switch pose {
+        case .stand: return job.t("Стоит", "Standing", "Debout")
+        case .sit: return job.t("Сидит", "Sitting", "Assis")
+        case .walk: return job.t("Идёт", "Walking", "Marche")
+        case .crossed: return job.t("Руки на груди", "Arms crossed", "Bras croisés")
+        case .toFace: return job.t("Рука к губам", "Hand to lips", "Main aux lèvres")
+        case .holdOut: return job.t("Протягивает руку", "Holding out", "Tend la main")
+        case .phone: return job.t("С телефоном", "With a phone", "Au téléphone")
+        case .lie: return job.t("Лежит", "Lying", "Allongé")
         }
     }
 

@@ -140,6 +140,7 @@ extension Cue {
         accent = chunk.emphasis
         x = chunk.x
         y = chunk.y
+        speaker = chunk.speaker
     }
 
     /// Stable id for the project file: the chunk's own, or one derived from the cue's UUID.
@@ -406,6 +407,7 @@ extension Job {
     var overlayRenderer: OverlayRenderer {
         if let renderer = sync.renderer { return renderer }
         let renderer = OverlayRenderer(project: document(), projectURL: projectURL)
+        renderer.showsSpeakers = true                    // the preview names who is speaking; the export never does
         sync.renderer = renderer
         return renderer
     }
@@ -426,6 +428,7 @@ extension Job {
                               paragraph: cue.paragraph, emphasis: cue.accent)
             chunk.x = cue.x
             chunk.y = cue.y
+            chunk.speaker = cue.speaker
             return chunk
         }
         doc.captions.legacy = captionStyle == "legacy" ? legacyValue() : nil

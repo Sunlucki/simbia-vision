@@ -432,6 +432,19 @@ struct PipelinePreview: View {
                         }
                         .buttonStyle(BouncyButtonStyle()).padding(.bottom, 10)
                     }
+                    // a clip can take its 3D shot's place in the edit
+                    if item.kind == "video", !job.animaticShots.isEmpty {
+                        Menu {
+                            ForEach(job.animaticShots, id: \.id) { a in
+                                Button((a.shot.label ?? a.id) + (a.drawn ? "" : job.t(" · уже видео", " · a clip already", " · déjà un clip"))) { job.replaceAnimatic(a.id, with: url) }
+                            }
+                        } label: {
+                            Label(job.t("В монтаж вместо 3D-шота", "Into the edit, for a 3D shot", "Dans le montage, à la place d’un plan 3D"), systemImage: "arrow.triangle.swap")
+                                .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text)
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .padding(.horizontal, 14).frame(height: 36).glassBar(18).padding(.bottom, 8)
+                    }
                     MarkBar(job: job, item: item).padding(.horizontal, 12).padding(.bottom, 12)
                 }
             } else {

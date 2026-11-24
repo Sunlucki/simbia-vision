@@ -13,6 +13,8 @@ public final class OverlayRenderer {
     private let projectURL: URL?
     /// The track's options, with the one size every caption takes when the track asks for the same size.
     private let options: CaptionOptions
+    /// The app's preview: the name of who says a caption is written above it (`Chunk.speaker`). Never on for the export.
+    public var showsSpeakers = false
 
     public init(project: Project, style: String? = nil, projectURL: URL? = nil) {
         self.project = project
@@ -36,6 +38,21 @@ public final class OverlayRenderer {
         ctx.saveGState()
         ctx.translateBy(x: shift.x, y: shift.y)
         CaptionPainter.draw(layout, in: ctx, time: time)
+        if showsSpeakers, let name = chunk.speaker, !name.isEmpty { Self.drawSpeaker(name, above: layout.words.reduce(CGRect.null) { $0.union($1.box) }, in: ctx) }
+        ctx.restoreGState()
+    }
+
+    /// Who is speaking, on a dark plate above the caption.
+    private static func drawSpeaker(_ name: String, above caption: CGRect, in ctx: CGContext) {
+        guard !caption.isNull else { return }
+        let run = TextRun(name.uppercased(), font: FontLibrary.font(.inter700, size: 30), letterSpacing: 1.2)
+        let padX = 18.0, height = 46.0
+        let plate = CGRect(x: caption.midX - run.width / 2 - padX, y: caption.minY - height - 16, width: run.width + padX * 2, height: height)
+        ctx.saveGState()
+        ctx.addPath(Paint.roundedRect(plate, radius: height / 2))
+        ctx.setFillColor(Paint.rgba(0, 0, 0, 0.62)); ctx.fillPath()
+        var place = CGAffineTransform(translationX: plate.minX + padX, y: plate.minY + (height - (run.ascent + run.descent)) / 2 + run.ascent)
+        if let glyphs = run.path.copy(using: &place) { ctx.addPath(glyphs); ctx.setFillColor(Paint.rgba(255, 255, 255)); ctx.fillPath() }
         ctx.restoreGState()
     }
 

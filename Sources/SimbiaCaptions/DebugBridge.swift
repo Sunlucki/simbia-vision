@@ -209,7 +209,7 @@ import SimbiaCore
                 }
             case "who":                        // block who <#> hair|skin|model <value>
                 if let o = objects[safe: k], let v = words[safe: 4] {
-                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; default: break } }
+                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; case "pose": o.pose = BlockingScene.Pose(rawValue: v); default: break } }
                 }
             case "cam":
                 if let v = Double(words[safe: 3] ?? "") {
@@ -219,6 +219,13 @@ import SimbiaCore
                 }
             case "aim": if let x = Double(words[safe: 2] ?? ""), let z = Double(words[safe: 3] ?? "") { c.aim(x: x, z: z) }
             case "ots": if let a = objects[safe: k], let b = objects[safe: Int(words[safe: 3] ?? "") ?? -1] { c.overShoulder(of: a.id, at: b.id) }
+            case "line":                       // block line <person #|-> <text…>: a line said in the shot
+                let who = objects[safe: k]?.id
+                c.updateShot { $0.lines.append(BlockingScene.Line(who: who, text: words.dropFirst(3).joined(separator: " "))) }
+            case "animatic": job.buildAnimatic(); return "building"
+            case "swap":                       // block swap <animatic #> <file>: a clip in a 3D shot's place
+                if let a = job.animaticShots[safe: k], words.count > 3 { job.replaceAnimatic(a.id, with: URL(fileURLWithPath: words[3...].joined(separator: " "))) }
+                return job.animaticShots.map { "\($0.shot.label ?? "") \($0.drawn ? "3D" : "video")" }.joined(separator: " | ")
             case "look": if let x = Double(words[safe: 2] ?? ""), let y = Double(words[safe: 3] ?? "") { c.look(dx: x, dy: y) }
             case "frame": if let f = words[safe: 2].flatMap(BlockingScene.Framing.init(rawValue:)) { c.setFraming(f) }
             case "key": if words[safe: 2] == "del" { c.removeKey() } else { c.addKey() }
