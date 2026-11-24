@@ -404,6 +404,8 @@ struct Look: Equatable, Codable {
     /// others, unclipped) and the one it would land on (lit).
     @Published var laneDrag: Lane?
     @Published var laneDrop: Lane?
+    /// A caption was just moved on the picture: the preview asks whether every caption goes to the same place.
+    @Published var moveAllOffer: MoveAllOffer?
     @Published var galleryShot: String?
     @Published var galleryCategory = FootageIndex.Category.tube
     @Published var galleryPicked: FootageIndex.Moment?

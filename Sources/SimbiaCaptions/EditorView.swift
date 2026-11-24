@@ -75,6 +75,16 @@ struct VideoStage: View {
                         .position(x: frame.midX, y: frame.midY)
                 }
 
+                // a caption was just dragged: the same place for all of them?
+                if let offer = job.moveAllOffer {
+                    MoveAllCard(job: job)
+                        .id(offer.id)
+                        .padding(.top, 60)
+                        .frame(width: frame.width, height: frame.height, alignment: .top)
+                        .position(x: frame.midX, y: frame.midY)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
                 // Drawn after the caption: the caption is burned into the video, so the app's
                 // UI covers it — which is the whole point of showing this.
                 if job.social != .off {
@@ -462,6 +472,7 @@ private struct PictureDrag: NSViewRepresentable {
             turning = nil
             rounding = nil
             if piece != nil { NSCursor.pop() }
+            if moved, case .caption(let id) = piece { job.offerMoveAll(from: id) }
             if moved, case .overlay = piece {
                 job.sync.holdRebuild = false
                 job.rebuildIfPictureChanged()
@@ -921,5 +932,27 @@ private struct NoticeBar: View {
             .transition(.move(edge: .top).combined(with: .opacity))
             .animation(Theme.bounce, value: job.notice)
         }
+    }
+}
+
+/// The little window on the preview after a caption is dragged: move every caption to the same place, or leave it at one.
+private struct MoveAllCard: View {
+    @ObservedObject var job: Job
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(job.t("Переместить все субтитры?", "Move every caption?", "Déplacer tous les sous-titres ?"))
+                .font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+            HStack(spacing: 8) {
+                Pill(job.t("Все", "All of them", "Tous"), icon: "rectangle.stack", primary: true) { job.moveAllCaptions() }
+                Pill(job.t("Только этот", "Only this one", "Seulement celui-ci")) { job.moveAllOffer = nil }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+        .fixedSize()
+        .environment(\.colorScheme, .dark)
     }
 }

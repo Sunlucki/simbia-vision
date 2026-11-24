@@ -997,6 +997,28 @@ extension Job {
         }
     }
 
+    /// After a caption is dragged on the picture: offer the same place to every caption (the offer goes away by itself).
+    func offerMoveAll(from chunkID: String) {
+        guard cues.count > 1, let cue = cues.first(where: { $0.chunkID == chunkID }) else { return }
+        // nothing to offer when they already all sit there
+        guard cues.contains(where: { ($0.x ?? 0) != (cue.x ?? 0) || ($0.y ?? 0) != (cue.y ?? 0) }) else { moveAllOffer = nil; return }
+        let offer = MoveAllOffer(x: cue.x, y: cue.y)
+        moveAllOffer = offer
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            if self?.moveAllOffer?.id == offer.id { self?.moveAllOffer = nil }
+        }
+    }
+
+    /// Every caption to the place the dragged one was put (one undo step).
+    func moveAllCaptions() {
+        guard let offer = moveAllOffer else { return }
+        pushHistory()
+        for i in cues.indices { cues[i].x = offer.x; cues[i].y = offer.y }
+        moveAllOffer = nil
+        show(t("Все субтитры перемещены", "Every caption moved", "Tous les sous-titres déplacés"), isError: false)
+    }
+
     /// Selects what was grabbed on the picture.
     func select(_ piece: OverlayRenderer.Piece) {
         switch piece {
@@ -1249,4 +1271,11 @@ extension Job {
         case .title, .overlay, .filter, .look, .transition: break
         }
     }
+}
+
+/// The place a caption was dragged to (stage px from its style's own place), offered to all the others.
+struct MoveAllOffer: Equatable {
+    let id = UUID()
+    let x: Double?
+    let y: Double?
 }
