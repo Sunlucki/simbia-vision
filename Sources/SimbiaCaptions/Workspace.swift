@@ -80,6 +80,7 @@ struct WorkspaceView: View {
             if job.clipsOpen { ProjectClipsView(job: job).transition(.opacity) }
             if job.browserOpen { ProjectBrowser(job: job).transition(.opacity) }
             if job.briefOpen { ProjectBriefView(job: job).transition(.opacity) }
+            if job.pipelineFull, job.pipelineStage != .edit { PipelineFullView(job: job).transition(.opacity) }
         }
     }
 

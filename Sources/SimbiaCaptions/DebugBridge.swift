@@ -193,6 +193,8 @@ import SimbiaCore
             job.markPipeline(verdict, note: words.dropFirst(2).joined(separator: " ")); return "marked, now at \(job.pipelineItem ?? "-")"
         case "stagepress":                     // stagepress good|fix|reject|off: the mark's field opened, as a press on its icon
             job.pipelinePending = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)); return "pending \(job.pipelinePending?.rawValue ?? "-")"
+        case "stagefull":                      // stagefull [off]: the picked take across the whole window
+            job.pipelineFull = words[safe: 1] != "off"; return "full \(job.pipelineFull)"
         case "stageconfirm":                   // stageconfirm [off]
             job.confirmPipelineStage(words[safe: 1] != "off"); return "done \(job.board?.done(job.pipelineStage) ?? false)"
         case "moveall":                        // the «Все» button of the window a dragged caption brings up

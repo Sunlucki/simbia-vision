@@ -415,6 +415,8 @@ struct Look: Equatable, Codable {
     @Published var pipelineAcks: [String: Date] = [:]
     /// The mark pressed and not confirmed yet: its field is open across the marks' row.
     @Published var pipelinePending: Pipeline.Verdict?
+    /// The picked take is open across the whole window.
+    @Published var pipelineFull = false
     var pipelineSignature = ""
     /// Plays a stage's clip or sound in the preview; the edit's own player keeps its place.
     let pipelinePlayer = AVPlayer()

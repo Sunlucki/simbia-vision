@@ -93,7 +93,7 @@ extension Job {
         if stage != .edit, isPlaying { player.pause() }
         pipelinePlayer.pause()
         pipelineStage = stage
-        pipelineItem = nil; pipelineTake = nil
+        pipelineItem = nil; pipelineTake = nil; pipelineFull = false
         if stage != .edit { selectFirst() }
     }
 
@@ -145,6 +145,15 @@ extension Job {
         refreshPipeline()
         // on to the next one that waits
         if let board, let next = board.items(pipelineStage).first(where: { board.mark($0) == nil }) { select(next) }
+    }
+
+    /// Plays or stops the take in the preview's player (from its start when it stands at its end); true = playing now.
+    func togglePipelinePlayer() -> Bool {
+        let player = pipelinePlayer
+        if player.timeControlStatus != .paused { player.pause(); return false }
+        if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration - CMTime(value: 1, timescale: 10) { player.seek(to: .zero) }
+        player.play()
+        return true
     }
 
     func clearPipelineMark() {
@@ -241,7 +250,7 @@ struct PipelineGrid: View {
                 let wide = items.filter { (aspects[$0.id] ?? 0) > 1.15 }.count * 2 > items.count
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
-                        ForEach(items) { item in card(item) }
+                        ForEach(items) { item in card(item, box: wide ? 16.0 / 9 : 9.0 / 16) }
                     }
                     .padding(.bottom, 8)
                 }
@@ -315,13 +324,15 @@ struct PipelineGrid: View {
         }
     }
 
-    private func card(_ item: Pipeline.Item) -> some View {
+    /// `box`: the one frame every picture of the stage is shown in (16:9 for horizontal stages, 9:16 for vertical ones), so
+    /// the rows of the grid are even.
+    private func card(_ item: Pipeline.Item, box: CGFloat) -> some View {
         let on = job.pipelineItem == item.id
         let mark = job.board?.mark(item)
         let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
         return Button { job.select(item) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                Color.clear.aspectRatio(aspects[item.id] ?? (item.kind == "audio" ? 2 : 0.75), contentMode: .fit)
+                Color.clear.aspectRatio(box, contentMode: .fit)
                     .overlay {
                         PipelineThumb(url: shown.flatMap { job.board?.url($0) }, kind: item.kind) { aspect in
                             if aspects[item.id] != aspect { aspects[item.id] = aspect }
@@ -361,6 +372,9 @@ struct PipelineGrid: View {
 struct PipelinePreview: View {
     @ObservedObject var job: Job
     @State private var playing = false
+    /// The shown picture is wider than the preview: it fills the height here (its sides are cut), and can be opened
+    /// across the whole window.
+    @State private var wide = false
 
     var body: some View {
         ZStack {
@@ -368,8 +382,9 @@ struct PipelinePreview: View {
             if let item = job.selectedPipelineItem, let take = job.selectedPipelineTake, let url = job.board?.url(take) {
                 switch item.kind {
                 case "video":
-                    PipelinePlayerView(player: job.pipelinePlayer)
+                    PipelinePlayerView(player: job.pipelinePlayer, fill: true)
                         .onTapGesture { toggle() }
+                        .task(id: url) { wide = await PipelinePictures.small(url, video: true).map { $0.size.width > $0.size.height } ?? false }
                 case "audio":
                     VStack(spacing: 14) {
                         Image(systemName: playing ? "waveform" : "waveform.circle").font(.system(size: 60)).foregroundStyle(Theme.text)
@@ -379,7 +394,7 @@ struct PipelinePreview: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                     .onTapGesture { toggle() }
                 default:
-                    PipelineImage(url: url)
+                    PipelineImage(url: url, fill: true) { wide = $0 > 0.7 }
                 }
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
@@ -391,6 +406,17 @@ struct PipelinePreview: View {
                     }
                     .padding(.horizontal, 14).frame(height: 34).glassBar(17)
                     .padding(.top, 12)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) {
+                        if wide, item.kind != "audio" {
+                            Button { withAnimation(Theme.settle) { job.pipelineFull = true } } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(Theme.text).frame(width: 34, height: 34).glassBar(17)
+                            }
+                            .buttonStyle(BouncyButtonStyle()).padding(.top, 12).padding(.trailing, 12)
+                            .help(job.t("Весь кадр — на всё окно", "The whole picture, across the window", "Toute l’image, sur toute la fenêtre"))
+                        }
+                    }
                     if let note = item.note, !note.isEmpty {
                         Text(note).font(.system(size: 12)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
                             .padding(.horizontal, 12).padding(.vertical, 7).glassBar(12).padding(.top, 6).padding(.horizontal, 12)
@@ -415,14 +441,7 @@ struct PipelinePreview: View {
         .onDisappear { job.pipelinePlayer.pause() }
     }
 
-    private func toggle() {
-        let player = job.pipelinePlayer
-        if playing { player.pause() } else {
-            if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration - CMTime(value: 1, timescale: 10) { player.seek(to: .zero) }
-            player.play()
-        }
-        playing.toggle()
-    }
+    private func toggle() { playing = job.togglePipelinePlayer() }
 }
 
 /// Good · fix · reject, as icons in a row. A press opens that one across the whole width as a field for the note, with
@@ -553,18 +572,110 @@ struct PipelineThumb: View {
 /// The take's image, whole, in the preview.
 struct PipelineImage: View {
     let url: URL
+    /// Fills the box's height (a wide picture's sides are cut); off = the whole picture inside the box.
+    var fill = false
+    /// Told the picture's proportions (width / height) once it is read.
+    var onAspect: ((CGFloat) -> Void)?
     @State private var image: NSImage?
 
     var body: some View {
-        ZStack {
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: url) {
-            let found = await PipelinePictures.large(url)
-            if !Task.isCancelled { image = found }
-        }
+        Color.clear
+            .overlay { if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit) } }
+            .clipped()
+            .task(id: url) {
+                let found = await PipelinePictures.large(url)
+                if Task.isCancelled { return }
+                image = found
+                if let found, found.size.height > 0 { onAspect?(found.size.width / found.size.height) }
+            }
     }
+}
+
+// MARK: - The whole window
+
+/// A wide picture across the whole window: the takes down the right edge, the marks at the bottom in the middle, close at
+/// the top right (or Esc).
+struct PipelineFullView: View {
+    @ObservedObject var job: Job
+    @State private var playing = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.96).ignoresSafeArea()
+            if let item = job.selectedPipelineItem, let take = job.selectedPipelineTake, let url = job.board?.url(take) {
+                Group {
+                    if item.kind == "video" {
+                        PipelinePlayerView(player: job.pipelinePlayer, fill: false).onTapGesture { playing = job.togglePipelinePlayer() }
+                    } else {
+                        PipelineImage(url: url)
+                    }
+                }
+                .padding(.top, 20).padding(.bottom, 84).padding(.leading, 24).padding(.trailing, item.takes.count > 1 ? 148 : 24)
+
+                if item.takes.count > 1 {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 10) {
+                            ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, other in
+                                let on = other.id == take.id
+                                Button { job.select(item, take: other.id) } label: {
+                                    Color.clear.aspectRatio(16.0 / 9, contentMode: .fit)
+                                        .overlay { PipelineThumb(url: job.board?.url(other), kind: item.kind) }
+                                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(on ? Color.white : Theme.rowStroke, lineWidth: on ? 2.5 : 1))
+                                        .overlay(alignment: .bottomLeading) {
+                                            HStack(spacing: 3) {
+                                                Text(other.label ?? "\(k + 1)")
+                                                if item.pick == other.id { Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3)) }
+                                            }
+                                            .font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                                            .padding(.horizontal, 6).frame(height: 18).background(Color.black.opacity(0.6), in: Capsule()).padding(5)
+                                        }
+                                }
+                                .buttonStyle(BouncyButtonStyle())
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(width: 112)
+                    .padding(.top, 76).padding(.bottom, 84).padding(.trailing, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                }
+
+                VStack {
+                    HStack(spacing: 6) {
+                        if let scene = item.scene { Text(scene).font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted) }
+                        Text(item.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                    }
+                    .padding(.horizontal, 14).frame(height: 34).glassBar(17).padding(.top, 20)
+                    Spacer()
+                    HStack(spacing: 12) {
+                        if item.kind == "video" {
+                            Button { playing = job.togglePipelinePlayer() } label: {
+                                Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.black).frame(width: 44, height: 44).background(Color.white, in: Circle())
+                            }
+                            .buttonStyle(BouncyButtonStyle())
+                        }
+                        MarkBar(job: job, item: item).frame(width: 460)
+                    }
+                    .padding(.bottom, 22)
+                }
+            }
+            Button { close() } label: {
+                Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.text)
+                    .frame(width: 40, height: 40).glassBar(20)
+            }
+            .buttonStyle(BouncyButtonStyle())
+            .keyboardShortcut(.cancelAction)
+            .help(job.t("Закрыть (Esc)", "Close (Esc)", "Fermer (Échap)"))
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+        .onChange(of: job.pipelineItem) { _, new in playing = false; if new == nil { close() } }
+        .onChange(of: job.pipelineTake) { _, _ in playing = false }
+    }
+
+    private func close() { withAnimation(Theme.settle) { job.pipelineFull = false } }
 }
 
 enum PipelinePictures {
@@ -610,9 +721,14 @@ enum PipelinePictures {
 
 private struct PipelinePlayerView: NSViewRepresentable {
     let player: AVPlayer
+    /// Fills the box (a wide clip's sides are cut); off = the whole picture.
+    var fill = false
 
     func makeNSView(context: Context) -> Canvas { Canvas(player: player) }
-    func updateNSView(_ view: Canvas, context: Context) { view.playerLayer.player = player }
+    func updateNSView(_ view: Canvas, context: Context) {
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+    }
 
     final class Canvas: NSView {
         let playerLayer: AVPlayerLayer
