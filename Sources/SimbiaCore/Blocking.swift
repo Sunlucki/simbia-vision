@@ -1,36 +1,37 @@
 import Foundation
 
-/// The 3D stage of an ad's pipeline: a location roughed out of simple shapes, people standing in it and the cameras that
-/// look at them — moved about by the person in the app's 3D editor. Kept in the ad's folder:
+/// The 3D stage of an ad's pipeline: each scene of the story is a location roughed out of simple shapes with people
+/// standing in it, and each of its shots is a camera — where it stands, what it follows, how tight it frames, and how it
+/// moves over the shot (keys). The person lays it out on a floor plan in the app's 3D editor.
 ///
-///     <workspace>/Pipeline/<ad>/blocking/scene.json     the scene (metres, y up; a turn is degrees about the vertical)
-///     <workspace>/Pipeline/<ad>/blocking/shots/*.png    pictures taken from its cameras, for the sessions' prompts
+///     <workspace>/Pipeline/<ad>/blocking/scene.json     the scenes and their shots (metres, y up; turns in degrees)
+///     <workspace>/Pipeline/<ad>/blocking/shots/*.png    pictures taken from the shots' cameras, for the sessions' prompts
 public struct BlockingScene: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable, CaseIterable { case box, cylinder, sphere, wall, person, camera }
 
+    /// A thing standing in a scene: a shape or a person. (`camera` is only read from the first files, where cameras were
+    /// objects; they are shots now.)
     public struct Object: Codable, Equatable, Identifiable, Sendable {
         public var id: String
         public var kind: Kind
         public var name: String
-        /// Where it stands on the floor (x right, z towards the viewer) and how high its base is; for a camera, its eye.
+        /// Where it stands on the floor (x right, z towards the viewer) and how high its base is.
         public var x: Double
         public var y: Double
         public var z: Double
-        /// Degrees about the vertical; for a camera, where it looks (0 = towards −z).
+        /// Degrees about the vertical.
         public var turn: Double
-        /// A camera's tilt, degrees (up is positive).
         public var tilt: Double
         /// Size in metres: width, height, depth. A person: `h` is their height.
         public var w: Double
         public var h: Double
         public var d: Double
-        /// "#RRGGBB"; a person's clothes are not coloured — the label above them is.
+        /// "#RRGGBB"; a person's is the colour of their label and their mark on the plan.
         public var color: String
-        /// A person: "female" or "male", "light" or "dark", and the hairstyle's file name ("Hair_Long"), "" = none.
+        /// A person: "female" or "male"; "light", "dark" or "mannequin"; the hairstyle's file name ("Hair_Long"), "" = none.
         public var model: String?
         public var skin: String?
         public var hair: String?
-        /// A camera's field of view, degrees (vertical).
         public var fov: Double?
 
         public init(id: String, kind: Kind, name: String, x: Double = 0, y: Double = 0, z: Double = 0, turn: Double = 0, tilt: Double = 0,
@@ -41,46 +42,185 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         }
     }
 
-    public var objects: [Object] = []
-    /// The camera the preview looks through.
-    public var camera: String?
-    /// The floor's side, metres.
-    public var floor = 12.0
+    /// How tight a shot frames the person its camera follows.
+    public enum Framing: String, Codable, Sendable, CaseIterable {
+        /// The whole figure.
+        case wide
+        /// Chest up.
+        case medium
+        /// The face.
+        case close
+        /// As the camera is set by hand.
+        case free
+
+        /// How much of the person's height the frame holds, and where on them it is centred (shares of their height).
+        var hold: (span: Double, centre: Double)? {
+            switch self {
+            case .wide: return (1.18, 0.52)
+            case .medium: return (0.46, 0.80)
+            case .close: return (0.19, 0.925)
+            case .free: return nil
+            }
+        }
+    }
+
+    /// The camera at one moment of a shot.
+    public struct Key: Codable, Equatable, Sendable {
+        /// Seconds from the shot's start.
+        public var t: Double
+        public var x: Double
+        public var y: Double
+        public var z: Double
+        /// Where it looks: degrees about the vertical (0 = towards −z) and up or down. Not used while it follows someone.
+        public var turn: Double
+        public var tilt: Double
+        /// Field of view, degrees (vertical). Not used while a framing sets it.
+        public var fov: Double
+
+        public init(t: Double = 0, x: Double = 0, y: Double = 1.5, z: Double = 4, turn: Double = 0, tilt: Double = 0, fov: Double = 40) {
+            self.t = t; self.x = x; self.y = y; self.z = z; self.turn = turn; self.tilt = tilt; self.fov = fov
+        }
+    }
+
+    /// One shot: a camera and how it moves.
+    public struct Shot: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        public var name: String
+        /// Seconds.
+        public var duration: Double
+        /// The person the camera keeps looking at (an object's id), or none.
+        public var target: String?
+        public var framing: Framing
+        /// While it follows someone: how far off them it looks, degrees (the person moved in the frame by hand).
+        public var lookX: Double
+        public var lookY: Double
+        /// In time order, at least one.
+        public var keys: [Key]
+
+        public init(id: String, name: String, duration: Double = 4, target: String? = nil, framing: Framing = .free, keys: [Key] = [Key()]) {
+            self.id = id; self.name = name; self.duration = duration; self.target = target; self.framing = framing; self.keys = keys
+            lookX = 0; lookY = 0
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+            duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 4
+            target = try c.decodeIfPresent(String.self, forKey: .target)
+            framing = try c.decodeIfPresent(Framing.self, forKey: .framing) ?? .free
+            lookX = try c.decodeIfPresent(Double.self, forKey: .lookX) ?? 0
+            lookY = try c.decodeIfPresent(Double.self, forKey: .lookY) ?? 0
+            keys = try c.decodeIfPresent([Key].self, forKey: .keys) ?? [Key()]
+            if keys.isEmpty { keys = [Key()] }
+        }
+
+        /// Where the camera is `t` seconds in: between its keys, eased in and out of each.
+        public func camera(at t: Double) -> Key {
+            guard let first = keys.first else { return Key() }
+            guard keys.count > 1, t > first.t else { return first }
+            guard let k = keys.firstIndex(where: { $0.t >= t }) else { return keys[keys.count - 1] }
+            let a = keys[k - 1], b = keys[k]
+            let p = min(1, max(0, (t - a.t) / max(0.001, b.t - a.t)))
+            let e = p * p * (3 - 2 * p)
+            func mix(_ u: Double, _ v: Double) -> Double { u + (v - u) * e }
+            // the shorter way round
+            var turn = b.turn - a.turn
+            while turn > 180 { turn -= 360 }; while turn < -180 { turn += 360 }
+            return Key(t: t, x: mix(a.x, b.x), y: mix(a.y, b.y), z: mix(a.z, b.z), turn: a.turn + turn * e, tilt: mix(a.tilt, b.tilt), fov: mix(a.fov, b.fov))
+        }
+
+        /// The key at `t` (within a frame's length), if there is one.
+        public func key(at t: Double) -> Int? { keys.firstIndex { abs($0.t - t) < 0.04 } }
+    }
+
+    /// A scene of the story: its location and people, and the shots taken in it.
+    public struct Scene: Codable, Equatable, Identifiable, Sendable {
+        public var id: String
+        public var name: String
+        public var objects: [Object]
+        public var shots: [Shot]
+        /// The floor's side, metres.
+        public var floor: Double
+
+        public init(id: String, name: String, objects: [Object] = [], shots: [Shot] = [], floor: Double = 12) {
+            self.id = id; self.name = name; self.objects = objects; self.shots = shots; self.floor = floor
+        }
+
+        public var people: [Object] { objects.filter { $0.kind == .person } }
+    }
+
+    public var scenes: [Scene] = []
 
     public init() {}
 
+    private enum CodingKeys: String, CodingKey { case scenes, objects, camera, floor }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        objects = try c.decodeIfPresent([Object].self, forKey: .objects) ?? []
-        camera = try c.decodeIfPresent(String.self, forKey: .camera)
-        floor = try c.decodeIfPresent(Double.self, forKey: .floor) ?? 12
+        scenes = try c.decodeIfPresent([Scene].self, forKey: .scenes) ?? []
+        // the first files: one scene, its cameras among its objects
+        if scenes.isEmpty, let old = try c.decodeIfPresent([Object].self, forKey: .objects) {
+            let floor = try c.decodeIfPresent(Double.self, forKey: .floor) ?? 12
+            let shots = old.filter { $0.kind == .camera }.map {
+                Shot(id: Project.newID("h"), name: $0.name, keys: [Key(x: $0.x, y: $0.y, z: $0.z, turn: $0.turn, tilt: $0.tilt, fov: $0.fov ?? 40)])
+            }
+            scenes = [Scene(id: Project.newID("n"), name: "S1", objects: old.filter { $0.kind != .camera }, shots: shots, floor: floor)]
+        }
     }
 
-    public var cameras: [Object] { objects.filter { $0.kind == .camera } }
-    public var activeCamera: Object? { cameras.first { $0.id == camera } ?? cameras.first }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(scenes, forKey: .scenes)
+    }
 
-    /// A new object of a kind, with a name of its own ("Куб 2") and a usual size, standing at `x`, `z`.
-    public mutating func add(_ kind: Kind, named base: String, x: Double = 0, z: Double = 0, model: String? = nil) -> Object {
-        let count = objects.filter { $0.kind == kind && (kind != .person || $0.model == model) }.count
+    // MARK: Cameras
+
+    /// A shot's camera at `t` as it actually looks: following its person, framed as asked.
+    public static func view(_ shot: Shot, in scene: Scene, at t: Double) -> Key {
+        var k = shot.camera(at: t)
+        guard let target = shot.target.flatMap({ id in scene.objects.first { $0.id == id } }) else { return k }
+        let hold = shot.framing.hold
+        // with no framing asked for, it looks at their head
+        let aim = (x: target.x, y: target.y + target.h * (hold?.centre ?? 0.925), z: target.z)
+        let dx = aim.x - k.x, dy = aim.y - k.y, dz = aim.z - k.z
+        let flat = max(0.001, (dx * dx + dz * dz).squareRoot())
+        k.turn = atan2(dx, -dz) * 180 / .pi + shot.lookX
+        k.tilt = atan2(dy, flat) * 180 / .pi + shot.lookY
+        if let hold {
+            let distance = max(0.2, (flat * flat + dy * dy).squareRoot())
+            k.fov = min(100, max(6, 2 * atan(target.h * hold.span / 2 / distance) * 180 / .pi))
+        }
+        return k
+    }
+
+    /// The point a free camera looks at on the plan: `reach` metres in front of it.
+    public static func aim(of k: Key, reach: Double = 2.5) -> (x: Double, z: Double) {
+        let a = k.turn * .pi / 180
+        return (k.x + sin(a) * reach, k.z - cos(a) * reach)
+    }
+
+    // MARK: Editing
+
+    /// A new object of a kind in a scene, with a name of its own ("Куб 2") and a usual size, standing at `x`, `z`.
+    public static func object(_ kind: Kind, named base: String, in scene: Scene, x: Double = 0, z: Double = 0, model: String? = nil) -> Object {
+        let count = scene.objects.filter { $0.kind == kind && (kind != .person || $0.model == model) }.count
         var o = Object(id: Project.newID("o"), kind: kind, name: count == 0 ? base : "\(base) \(count + 1)", x: x, z: z)
         switch kind {
         case .box: o.w = 1; o.h = 1; o.d = 1
         case .cylinder: o.w = 0.6; o.h = 1; o.d = 0.6
         case .sphere: o.w = 0.6; o.h = 0.6; o.d = 0.6
         case .wall: o.w = 4; o.h = 2.6; o.d = 0.12; o.color = "#C9CED4"
-        case .person:
+        case .person, .camera:
+            o.kind = .person
             o.model = model ?? "female"; o.skin = "light"; o.hair = o.model == "male" ? "Hair_SimpleParted" : "Hair_Long"
             o.h = o.model == "male" ? 1.80 : 1.68; o.w = 0.5; o.d = 0.3
-            o.color = Self.palette[objects.filter { $0.kind == .person }.count % Self.palette.count]
-        case .camera:
-            o.y = 1.5; o.z = z == 0 ? 4 : z; o.fov = 40; o.color = "#FFB52E"
+            o.color = palette[scene.people.count % palette.count]
         }
-        objects.append(o)
-        if kind == .camera, camera == nil { camera = o.id }
         return o
     }
 
-    /// People's label colours, one after another.
+    /// People's colours, one after another.
     public static let palette = ["#FF6B5C", "#4DA3FF", "#4DD98A", "#C77DFF", "#FFC145", "#3DD6D0"]
 
     // MARK: Files
@@ -102,12 +242,16 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: dir.appending(path: "scene.json"), options: .atomic)
     }
 
-    /// A first scene to start from: a floor, a camera in front and two people.
-    public static func starter(female: String, male: String, camera: String) -> BlockingScene {
-        var s = BlockingScene()
-        _ = s.add(.camera, named: camera, z: 4.5)
-        _ = s.add(.person, named: female, x: -0.5, z: 0, model: "female")
-        _ = s.add(.person, named: male, x: 0.6, z: -0.4, model: "male")
-        return s
+    /// A first scene to start from: two people and a shot looking at them.
+    public static func starter(scene: String, shot: String, female: String, male: String) -> BlockingScene {
+        var s = Scene(id: Project.newID("n"), name: scene)
+        var woman = object(.person, named: female, in: s, x: -0.5, z: 0, model: "female")
+        woman.turn = 0
+        s.objects.append(woman)
+        s.objects.append(object(.person, named: male, in: s, x: 0.6, z: -0.4, model: "male"))
+        s.shots = [Shot(id: Project.newID("h"), name: shot, keys: [Key(x: 0, y: 1.5, z: 4.5)])]
+        var file = BlockingScene()
+        file.scenes = [s]
+        return file
     }
 }

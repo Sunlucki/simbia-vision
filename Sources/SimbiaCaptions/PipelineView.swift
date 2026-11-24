@@ -95,7 +95,7 @@ extension Job {
         pipelineStage = stage
         pipelineItem = nil; pipelineTake = nil; pipelineFull = false
         if stage == .blocking, let root = workspace?.root, let ad = pipelineAd {
-            blocking.open(root: root, ad: ad, female: t("Женщина", "Woman", "Femme"), male: t("Мужчина", "Man", "Homme"), camera: t("Камера", "Camera", "Caméra"))
+            blocking.open(root: root, ad: ad, scene: "S", shot: t("Шот", "Shot", "Plan"), female: t("Женщина", "Woman", "Femme"), male: t("Мужчина", "Man", "Homme"))
         }
         if stage != .edit { selectFirst() }
     }

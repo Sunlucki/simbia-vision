@@ -5,57 +5,146 @@ import SwiftUI
 
 // MARK: - The scene
 
-/// The 3D stage's scene as SceneKit draws it: one node per object of `BlockingScene`, kept in step with it, saved to the
-/// ad's folder a moment after each change. The editor looks at it through its own free camera; the preview through the
-/// scene's active camera.
+/// The 3D stage as SceneKit draws it: the picked scene's things, the picked shot's camera at the playhead, the other
+/// shots' cameras as marks — kept in step with the file and saved a moment after each change. The plan looks straight
+/// down; the preview looks through the shot's camera.
 @MainActor
 final class BlockingController: ObservableObject {
-    @Published var scene = BlockingScene()
-    @Published var selected: String?
-    let scn = SCNScene()
-    /// The editor's own camera (the person turns it with the mouse).
-    let editorCamera = SCNNode()
-    /// The preview's view, for pictures taken from the active camera.
-    weak var previewView: SCNView?
+    enum Pick: Equatable { case object(String), camera }
 
-    /// Things only the editor shows: the grid, labels, camera bodies, the selection ring.
+    @Published var file = BlockingScene()
+    @Published var sceneID: String?
+    @Published var shotID: String?
+    @Published var picked: Pick?
+    /// The playhead in the picked shot, seconds.
+    @Published var time = 0.0
+    @Published var playing = false
+    /// The plan from above; off = the scene seen freely.
+    @Published var plan = true
+    /// Small pictures of the shots, by shot id.
+    @Published var thumbs: [String: NSImage] = [:]
+
+    let scn = SCNScene()
+    /// The shot's camera: the preview's point of view.
+    let cameraNode = SCNNode()
+    let planCamera = SCNNode()
+    let freeCamera = SCNNode()
+
+    /// Things only the editor shows: the grid, labels, camera bodies, the pick's ring.
     static let helper = 1 << 1
     static let solid = 1 << 0
 
     private var nodes: [String: SCNNode] = [:]
     private var built: [String: String] = [:]
+    private var marks: [String: SCNNode] = [:]
     private var root: URL?
     private var ad: String?
     private var saving: Task<Void, Never>?
+    private var picturing: Task<Void, Never>?
+    private var player: Task<Void, Never>?
     private let ring = SCNNode()
+    private let rig = SCNNode()
+    private let aimHandle = SCNNode()
+    private let aimLine = SCNNode()
+    /// The circle round the camera its point rides on, and the mark on the person it follows.
+    private let pivot = SCNNode()
+    private let followed = SCNNode()
+    static let pivotRadius = 0.75
+    private var wedgeLook = ""
 
     init() {
         scn.background.contents = NSColor(white: 0.10, alpha: 1)
-        let ambient = SCNNode(); ambient.light = SCNLight(); ambient.light?.type = .ambient; ambient.light?.intensity = 620
-        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 780
+        let ambient = SCNNode(); ambient.light = SCNLight(); ambient.light?.type = .ambient; ambient.light?.intensity = 650
+        let sun = SCNNode(); sun.light = SCNLight(); sun.light?.type = .directional; sun.light?.intensity = 760
         sun.eulerAngles = SCNVector3(-CGFloat.pi / 3, CGFloat.pi / 5, 0)
         scn.rootNode.addChildNode(ambient); scn.rootNode.addChildNode(sun)
 
-        editorCamera.camera = SCNCamera()
-        editorCamera.camera?.fieldOfView = 45; editorCamera.camera?.zNear = 0.05; editorCamera.camera?.zFar = 200
-        editorCamera.position = SCNVector3(5.5, 4.2, 7.5)
-        editorCamera.look(at: SCNVector3(0, 0.9, 0))
-        scn.rootNode.addChildNode(editorCamera)
+        cameraNode.camera = SCNCamera()
+        cameraNode.camera?.zNear = 0.05; cameraNode.camera?.zFar = 200
+        cameraNode.camera?.categoryBitMask = Self.solid                 // it sees the scene, not the editor's helpers
+        scn.rootNode.addChildNode(cameraNode)
 
-        let torus = SCNTorus(ringRadius: 0.5, pipeRadius: 0.018)
+        planCamera.camera = SCNCamera()
+        planCamera.camera?.usesOrthographicProjection = true
+        planCamera.camera?.orthographicScale = 5
+        planCamera.camera?.zNear = 0.1; planCamera.camera?.zFar = 200
+        planCamera.position = SCNVector3(0, 40, 0)
+        planCamera.eulerAngles = SCNVector3(-CGFloat.pi / 2, 0, 0)
+        scn.rootNode.addChildNode(planCamera)
+
+        freeCamera.camera = SCNCamera()
+        freeCamera.camera?.fieldOfView = 45; freeCamera.camera?.zNear = 0.05; freeCamera.camera?.zFar = 200
+        freeCamera.position = SCNVector3(5.5, 4.2, 7.5)
+        freeCamera.look(at: SCNVector3(0, 0.9, 0))
+        scn.rootNode.addChildNode(freeCamera)
+
+        let torus = SCNTorus(ringRadius: 0.5, pipeRadius: 0.02)
         torus.firstMaterial?.diffuse.contents = NSColor.white; torus.firstMaterial?.lightingModel = .constant
         ring.geometry = torus; ring.categoryBitMask = Self.helper; ring.isHidden = true
         scn.rootNode.addChildNode(ring)
+
+        // the shot's camera on the plan: its body, the wedge it sees, and the point it looks at
+        rig.name = "c:rig"; rig.categoryBitMask = Self.helper
+        let body = SCNBox(width: 0.26, height: 0.18, length: 0.34, chamferRadius: 0.03)
+        body.firstMaterial?.diffuse.contents = Self.cameraColour; body.firstMaterial?.lightingModel = .constant
+        let b = SCNNode(geometry: body); b.position.z = 0.12; b.categoryBitMask = Self.helper
+        let lens = SCNCone(topRadius: 0.05, bottomRadius: 0.11, height: 0.14)
+        lens.firstMaterial?.diffuse.contents = NSColor(white: 0.15, alpha: 1); lens.firstMaterial?.lightingModel = .constant
+        let l = SCNNode(geometry: lens); l.eulerAngles.x = .pi / 2; l.position.z = -0.1; l.categoryBitMask = Self.helper
+        rig.addChildNode(b); rig.addChildNode(l)
+        scn.rootNode.addChildNode(rig)
+
+        let dot = SCNSphere(radius: 0.13)
+        dot.firstMaterial?.diffuse.contents = NSColor.white; dot.firstMaterial?.lightingModel = .constant
+        aimHandle.geometry = dot; aimHandle.name = "aim"; aimHandle.categoryBitMask = Self.helper
+        scn.rootNode.addChildNode(aimHandle)
+        aimLine.categoryBitMask = Self.helper
+        scn.rootNode.addChildNode(aimLine)
+
+        let circle = SCNTorus(ringRadius: Self.pivotRadius, pipeRadius: 0.012)
+        circle.firstMaterial?.diffuse.contents = Self.cameraColour.withAlphaComponent(0.8); circle.firstMaterial?.lightingModel = .constant
+        pivot.geometry = circle; pivot.categoryBitMask = Self.helper
+        scn.rootNode.addChildNode(pivot)
+        let mark = SCNTorus(ringRadius: 0.2, pipeRadius: 0.03)
+        mark.firstMaterial?.diffuse.contents = NSColor.white; mark.firstMaterial?.lightingModel = .constant
+        followed.geometry = mark; followed.categoryBitMask = Self.helper; followed.isHidden = true
+        let core = SCNSphere(radius: 0.07)
+        core.firstMaterial?.diffuse.contents = NSColor.white; core.firstMaterial?.lightingModel = .constant
+        let c = SCNNode(geometry: core); c.categoryBitMask = Self.helper
+        followed.addChildNode(c)
+        scn.rootNode.addChildNode(followed)
     }
+
+    static let cameraColour = NSColor(red: 1, green: 0.71, blue: 0.18, alpha: 1)
+
+    /// A camera's facing: tilted about its own side axis, then turned about the vertical.
+    static func facing(_ key: BlockingScene.Key) -> simd_quatf {
+        simd_quatf(angle: Float(-key.turn * .pi / 180), axis: simd_float3(0, 1, 0)) * simd_quatf(angle: Float(key.tilt * .pi / 180), axis: simd_float3(1, 0, 0))
+    }
+
+    // MARK: The picked scene and shot
+
+    var scene: BlockingScene.Scene? { file.scenes.first { $0.id == sceneID } ?? file.scenes.first }
+    var shot: BlockingScene.Shot? { scene.flatMap { s in s.shots.first { $0.id == shotID } ?? s.shots.first } }
+    private var sceneIndex: Int? { scene.flatMap { s in file.scenes.firstIndex { $0.id == s.id } } }
+    private var shotIndex: Int? { guard let i = sceneIndex, let h = shot else { return nil }; return file.scenes[i].shots.firstIndex { $0.id == h.id } }
+
+    /// The shot's camera as it looks now (following its person, framed as asked).
+    var view: BlockingScene.Key? { guard let scene, let shot else { return nil }; return BlockingScene.view(shot, in: scene, at: time) }
 
     // MARK: Files
 
-    /// Opens the ad's scene (a first one — a camera and two people — when it has none).
-    func open(root: URL, ad: String, female: String, male: String, camera: String) {
+    private var names = (scene: "S", shot: "Шот", female: "Женщина", male: "Мужчина")
+
+    /// Opens the ad's scenes (a first one — two people and a shot — when it has none).
+    func open(root: URL, ad: String, scene: String, shot: String, female: String, male: String) {
+        names = (scene, shot, female, male)
         guard self.root != root || self.ad != ad else { return }
         self.root = root; self.ad = ad
-        scene = BlockingScene.load(root: root, ad: ad) ?? BlockingScene.starter(female: female, male: male, camera: camera)
-        selected = nil
+        file = BlockingScene.load(root: root, ad: ad) ?? BlockingScene.starter(scene: scene + "1", shot: shot + " 1", female: female, male: male)
+        sceneID = file.scenes.first?.id; shotID = file.scenes.first?.shots.first?.id
+        picked = nil; time = 0; thumbs = [:]
+        fitPlan()
         rebuild()
     }
 
@@ -65,124 +154,450 @@ final class BlockingController: ObservableObject {
         saving = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self, let root = self.root, let ad = self.ad else { return }
-            try? self.scene.save(root: root, ad: ad)
+            try? self.file.save(root: root, ad: ad)
         }
     }
 
-    // MARK: Editing
+    // MARK: Scenes and shots
+
+    func pick(scene id: String) {
+        guard id != scene?.id else { return }
+        stop()
+        sceneID = id; shotID = file.scenes.first { $0.id == id }?.shots.first?.id
+        picked = nil; time = 0
+        fitPlan()
+        rebuild()
+    }
+
+    func pick(shot id: String) {
+        stop()
+        shotID = id; time = 0; picked = .camera
+        rebuild()
+    }
+
+    func addScene() {
+        let scene = BlockingScene.Scene(id: Project.newID("n"), name: "\(names.scene)\(file.scenes.count + 1)",
+                                        shots: [BlockingScene.Shot(id: Project.newID("h"), name: "\(names.shot) 1", keys: [BlockingScene.Key(x: 0, y: 1.5, z: 4.5)])])
+        file.scenes.append(scene)
+        sceneID = scene.id; shotID = scene.shots.first?.id; picked = nil; time = 0
+        changed()
+    }
+
+    func addShot() {
+        guard let i = sceneIndex else { return }
+        // from where the picked shot's camera stands, a step aside
+        var key = view ?? BlockingScene.Key(x: 0, y: 1.5, z: 4.5)
+        key.t = 0; key.x += 0.8
+        let shot = BlockingScene.Shot(id: Project.newID("h"), name: "\(names.shot) \(file.scenes[i].shots.count + 1)", keys: [key])
+        file.scenes[i].shots.append(shot)
+        shotID = shot.id; time = 0; picked = .camera
+        changed()
+    }
+
+    func deleteShot(_ id: String) {
+        guard let i = sceneIndex, file.scenes[i].shots.count > 1 else { return }
+        file.scenes[i].shots.removeAll { $0.id == id }
+        if shotID == id { shotID = file.scenes[i].shots.first?.id; time = 0 }
+        thumbs[id] = nil
+        changed()
+    }
+
+    func deleteScene(_ id: String) {
+        guard file.scenes.count > 1 else { return }
+        file.scenes.removeAll { $0.id == id }
+        if sceneID == id || scene == nil { sceneID = file.scenes.first?.id; shotID = file.scenes.first?.shots.first?.id; time = 0; picked = nil }
+        changed()
+    }
+
+    func rename(scene id: String, _ name: String) {
+        guard let i = file.scenes.firstIndex(where: { $0.id == id }) else { return }
+        file.scenes[i].name = name; changed()
+    }
+
+    func updateShot(_ change: (inout BlockingScene.Shot) -> Void) {
+        guard let i = sceneIndex, let k = shotIndex else { return }
+        change(&file.scenes[i].shots[k])
+        file.scenes[i].shots[k].keys.sort { $0.t < $1.t }
+        changed()
+    }
+
+    // MARK: Things
 
     func add(_ kind: BlockingScene.Kind, named name: String, model: String? = nil) {
-        // beside what is picked, else in the middle
-        let near = scene.objects.first { $0.id == selected }
-        let o = scene.add(kind, named: name, x: (near?.x ?? -0.8) + 0.8, z: kind == .camera ? 0 : (near?.z ?? 0), model: model)
-        selected = o.id
+        guard let i = sceneIndex else { return }
+        var near: BlockingScene.Object?
+        if case .object(let id) = picked { near = file.scenes[i].objects.first { $0.id == id } }
+        let o = BlockingScene.object(kind, named: name, in: file.scenes[i], x: (near?.x ?? -0.8) + 0.8, z: near?.z ?? 0, model: model)
+        file.scenes[i].objects.append(o)
+        picked = .object(o.id)
         changed()
     }
 
     func update(_ id: String, _ change: (inout BlockingScene.Object) -> Void) {
-        guard let i = scene.objects.firstIndex(where: { $0.id == id }) else { return }
-        change(&scene.objects[i])
+        guard let i = sceneIndex, let k = file.scenes[i].objects.firstIndex(where: { $0.id == id }) else { return }
+        change(&file.scenes[i].objects[k])
         changed()
     }
 
     func delete(_ id: String) {
-        scene.objects.removeAll { $0.id == id }
-        if scene.camera == id { scene.camera = scene.cameras.first?.id }
-        if selected == id { selected = nil }
+        guard let i = sceneIndex else { return }
+        file.scenes[i].objects.removeAll { $0.id == id }
+        for k in file.scenes[i].shots.indices where file.scenes[i].shots[k].target == id { file.scenes[i].shots[k].target = nil }
+        if picked == .object(id) { picked = nil }
         changed()
     }
 
     func duplicate(_ id: String) {
-        guard var copy = scene.objects.first(where: { $0.id == id }) else { return }
+        guard let i = sceneIndex, var copy = file.scenes[i].objects.first(where: { $0.id == id }) else { return }
         copy.id = Project.newID("o"); copy.x += 0.6; copy.z += 0.4
-        scene.objects.append(copy)
-        selected = copy.id
+        file.scenes[i].objects.append(copy)
+        picked = .object(copy.id)
         changed()
     }
 
-    func select(_ id: String?) {
-        selected = id
-        placeRing()
+    func select(_ pick: Pick?) {
+        picked = pick
+        for (id, node) in nodes { node.childNode(withName: "r:\(id)", recursively: false)?.isHidden = pick != .object(id) }
+        placeHelpers()
     }
 
-    func look(through id: String) {
-        scene.camera = id
-        changed()
-    }
+    // MARK: The camera
 
-    var activeCameraNode: SCNNode? { scene.activeCamera.flatMap { nodes[$0.id] } }
-
-    /// The object a node of the scene belongs to (nodes are named "o:<id>").
-    func object(of node: SCNNode?) -> String? {
-        var n = node
-        while let current = n {
-            if let name = current.name, name.hasPrefix("o:") { return String(name.dropFirst(2)) }
-            n = current.parent
+    /// The key the camera's moves go to: the one at the playhead, else a new one there — so moving the camera at another
+    /// moment of the shot is what makes it move.
+    private func editKey(_ change: (inout BlockingScene.Key) -> Void) {
+        updateShot { shot in
+            if let k = shot.key(at: time) {
+                change(&shot.keys[k])
+            } else {
+                var key = shot.camera(at: time)
+                key.t = (time * 30).rounded() / 30
+                change(&key)
+                shot.keys.append(key)
+            }
         }
-        return nil
     }
 
-    /// A picture from the active camera into the ad's folder; nil when there is none to take.
-    func takeShot() -> URL? {
-        guard let root, let ad, let camera = scene.activeCamera, let node = activeCameraNode else { return nil }
-        // drawn again off screen at the ad's own size, not at the preview's
+    func moveCamera(x: Double, z: Double) { editKey { $0.x = x; $0.z = z } }
+    func setCamera(_ change: @escaping (inout BlockingScene.Key) -> Void) { editKey(change) }
+
+    /// The point the camera looks at, dragged on the plan: over a person (within reach) the camera follows them; in the
+    /// open it just looks that way.
+    func aim(x: Double, z: Double) {
+        guard let scene else { return }
+        if let person = scene.people.min(by: { hypot($0.x - x, $0.z - z) < hypot($1.x - x, $1.z - z) }), hypot(person.x - x, person.z - z) < 0.7 {
+            // onto a person: the camera holds on their head, in the middle of the frame
+            if shot?.target != person.id { updateShot { $0.target = person.id; $0.lookX = 0; $0.lookY = 0 } }
+        } else {
+            if shot?.target != nil { updateShot { $0.target = nil; $0.framing = .free; $0.lookX = 0; $0.lookY = 0 } }
+            editKey { k in k.turn = (atan2(x - k.x, -(z - k.z)) * 180 / .pi).rounded() }
+        }
+    }
+
+    /// The camera's point drawn over one person and on to another without letting go: a look over the first one's
+    /// shoulder at the second — the camera goes behind them, at their head's height, a little to the side.
+    func overShoulder(of near: String, at far: String) {
+        guard let scene, let a = scene.objects.first(where: { $0.id == near }), let b = scene.objects.first(where: { $0.id == far }), near != far else { return }
+        let dx = a.x - b.x, dz = a.z - b.z, length = max(0.001, hypot(dx, dz))
+        let ux = dx / length, uz = dz / length                    // from the far one through the near one
+        let back = 0.85, side = 0.34
+        // to the side the camera is already on, so it does not jump across the two of them
+        let now = view ?? BlockingScene.Key()
+        let cross = (now.x - a.x) * uz - (now.z - a.z) * ux
+        let sign: Double = cross >= 0 ? 1 : -1
+        let x = a.x + ux * back + uz * side * sign, z = a.z + uz * back - ux * side * sign
+        updateShot { shot in shot.target = far; shot.framing = .free; shot.lookX = -6 * sign; shot.lookY = 0 }
+        editKey { k in k.x = (x * 100).rounded() / 100; k.z = (z * 100).rounded() / 100; k.y = ((a.y + a.h * 0.95) * 100).rounded() / 100; k.fov = 38 }
+    }
+
+    /// The person under a point of the plan, if the point is on one.
+    func person(atX x: Double, z: Double) -> String? {
+        scene?.people.filter { hypot($0.x - x, $0.z - z) < 0.55 }.min { hypot($0.x - x, $0.z - z) < hypot($1.x - x, $1.z - z) }?.id
+    }
+
+    /// How tight the shot is. A framing needs someone to frame: with nobody followed, the person nearest the middle of the
+    /// camera's view is taken.
+    func setFraming(_ framing: BlockingScene.Framing) {
+        guard let scene, let view else { return }
+        var target = shot?.target
+        if framing != .free, target == nil {
+            let a = view.turn * .pi / 180, fx = sin(a), fz = -cos(a)
+            target = scene.people.max(by: { p, q in
+                func facing(_ o: BlockingScene.Object) -> Double { let dx = o.x - view.x, dz = o.z - view.z; return (dx * fx + dz * fz) / max(0.01, hypot(dx, dz)) }
+                return facing(p) < facing(q)
+            })?.id
+        }
+        updateShot { $0.framing = framing; $0.target = target }
+    }
+
+    /// The camera turned by a drag on the preview, degrees: a free camera looks elsewhere; one that follows a person keeps
+    /// following and holds them off the middle of the frame.
+    func look(dx: Double, dy: Double) {
+        guard let shot else { return }
+        if shot.target != nil {
+            updateShot { $0.lookX = min(40, max(-40, $0.lookX + dx)); $0.lookY = min(30, max(-30, $0.lookY + dy)) }
+        } else {
+            editKey { $0.turn += dx; $0.tilt = min(80, max(-80, $0.tilt + dy)) }
+        }
+    }
+
+    /// The followed person back in the middle of the frame.
+    func centre() { updateShot { $0.lookX = 0; $0.lookY = 0 } }
+
+    func addKey() {
+        updateShot { shot in
+            guard shot.key(at: time) == nil else { return }
+            var key = shot.camera(at: time)
+            key.t = (time * 30).rounded() / 30
+            shot.keys.append(key)
+        }
+    }
+
+    func removeKey() {
+        updateShot { shot in
+            guard shot.keys.count > 1, let k = shot.key(at: time) else { return }
+            shot.keys.remove(at: k)
+        }
+    }
+
+    func moveKey(_ index: Int, to t: Double) {
+        updateShot { shot in
+            guard shot.keys.indices.contains(index) else { return }
+            shot.keys[index].t = min(shot.duration, max(0, (t * 30).rounded() / 30))
+        }
+    }
+
+    func seek(_ t: Double) {
+        time = min(shot?.duration ?? 0, max(0, t))
+        placeCamera(); placeHelpers()
+    }
+
+    func togglePlay() {
+        if playing { stop(); return }
+        guard let shot else { return }
+        if time >= shot.duration - 0.02 { time = 0 }
+        playing = true
+        let started = Date(), from = time
+        player = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard let self, self.playing, let duration = self.shot?.duration else { return }
+                let t = from + Date().timeIntervalSince(started)
+                if t >= duration { self.time = duration; self.placeCamera(); self.placeHelpers(); self.playing = false; return }
+                self.time = t
+                self.placeCamera(); self.placeHelpers()
+            }
+        }
+    }
+
+    func stop() { playing = false; player?.cancel(); player = nil }
+
+    // MARK: The plan's own camera
+
+    /// The whole floor in the plan.
+    func fitPlan() {
+        let side = scene?.floor ?? 12
+        planCamera.position = SCNVector3(0, 40, 0)
+        planCamera.camera?.orthographicScale = side / 2 * 0.62
+    }
+
+    func panPlan(dx: Double, dz: Double) {
+        planCamera.position.x -= CGFloat(dx); planCamera.position.z -= CGFloat(dz)
+    }
+
+    func zoomPlan(_ factor: Double) {
+        guard let camera = planCamera.camera else { return }
+        camera.orthographicScale = min(30, max(0.8, camera.orthographicScale * factor))
+    }
+
+    // MARK: Pictures
+
+    private func render(_ key: BlockingScene.Key, size: CGSize) -> NSImage {
+        let eye = SCNNode()
+        eye.camera = SCNCamera()
+        eye.camera?.fieldOfView = key.fov; eye.camera?.zNear = 0.05; eye.camera?.zFar = 200; eye.camera?.categoryBitMask = Self.solid
+        eye.position = SCNVector3(key.x, key.y, key.z)
+        eye.simdOrientation = Self.facing(key)
+        scn.rootNode.addChildNode(eye)
+        defer { eye.removeFromParentNode() }
         let renderer = SCNRenderer(device: nil, options: nil)
         renderer.scene = scn
-        renderer.pointOfView = node
-        let image = renderer.snapshot(atTime: 0, with: CGSize(width: 1080, height: 1920), antialiasingMode: .multisampling4X)
+        renderer.pointOfView = eye
+        return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+    }
+
+    /// A picture from the shot's camera at the playhead into the ad's folder, at the ad's own size.
+    func takeShot() -> URL? {
+        guard let root, let ad, let scene, let shot, let view else { return nil }
+        let image = render(view, size: CGSize(width: 1080, height: 1920))
         guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return nil }
         let dir = BlockingScene.folder(root: root, ad: ad).appending(path: "shots", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let stamp = DateFormatter(); stamp.dateFormat = "yyyyMMdd-HHmmss"
-        let safe = camera.name.map { $0.isLetter || $0.isNumber ? $0 : "-" }
-        let url = dir.appending(path: "\(String(safe))-\(stamp.string(from: Date())).png")
+        func safe(_ s: String) -> String { String(s.map { $0.isLetter || $0.isNumber ? $0 : "-" }) }
+        let url = dir.appending(path: "\(safe(scene.name))_\(safe(shot.name))_\(String(format: "%.1f", time))s.png")
         do { try png.write(to: url, options: .atomic); return url } catch { return nil }
     }
 
-    /// The editor's own view of the scene as a picture (for checking the editor without the screen).
+    /// The editor's own view (the plan or the free one) as a picture — for checking it without the screen.
     func editorPicture(_ size: CGSize = CGSize(width: 1400, height: 900)) -> NSImage {
         let renderer = SCNRenderer(device: nil, options: nil)
         renderer.scene = scn
-        renderer.pointOfView = editorCamera
+        renderer.pointOfView = plan ? planCamera : freeCamera
         return renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
+    }
+
+    /// The shots' small pictures, drawn again a moment after the scene settles.
+    private func picture() {
+        picturing?.cancel()
+        picturing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, let scene = self.scene else { return }
+            for shot in scene.shots {
+                self.thumbs[shot.id] = self.render(BlockingScene.view(shot, in: scene, at: 0), size: CGSize(width: 180, height: 320))
+            }
+        }
     }
 
     // MARK: Nodes
 
     private func rebuild() {
-        if scn.rootNode.childNode(withName: "floor", recursively: false) == nil || built["floor"] != "\(scene.floor)" {
+        guard let scene else { return }
+        if built["floor"] != "\(scene.id)|\(scene.floor)" {
             scn.rootNode.childNode(withName: "floor", recursively: false)?.removeFromParentNode()
             scn.rootNode.addChildNode(Self.floor(scene.floor))
-            built["floor"] = "\(scene.floor)"
+            built["floor"] = "\(scene.id)|\(scene.floor)"
         }
         let live = Set(scene.objects.map(\.id))
         for (id, node) in nodes where !live.contains(id) { node.removeFromParentNode(); nodes[id] = nil; built[id] = nil }
         for o in scene.objects {
-            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.fov ?? 0)|\(scene.camera == o.id)"
+            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)"
             if built[o.id] != look {
                 nodes[o.id]?.removeFromParentNode()
-                let node = Self.make(o, active: scene.activeCamera?.id == o.id)
+                let node = Self.make(o)
                 node.name = "o:\(o.id)"
                 scn.rootNode.addChildNode(node)
                 nodes[o.id] = node; built[o.id] = look
             }
             guard let node = nodes[o.id] else { continue }
             node.position = SCNVector3(o.x, o.y, o.z)
-            node.eulerAngles = SCNVector3(o.kind == .camera ? o.tilt * .pi / 180 : 0, -o.turn * .pi / 180, 0)
+            node.eulerAngles = SCNVector3(0, -o.turn * .pi / 180, 0)
+            node.childNode(withName: "r:\(o.id)", recursively: false)?.isHidden = picked != .object(o.id)
         }
-        placeRing()
-        previewView?.pointOfView = activeCameraNode
+        // the scene's other shots: small marks to click
+        for (_, node) in marks { node.removeFromParentNode() }
+        marks = [:]
+        for other in scene.shots where other.id != shot?.id {
+            let k = BlockingScene.view(other, in: scene, at: 0)
+            let body = SCNBox(width: 0.2, height: 0.14, length: 0.26, chamferRadius: 0.02)
+            body.firstMaterial?.diffuse.contents = NSColor(white: 0.55, alpha: 1); body.firstMaterial?.lightingModel = .constant
+            let node = SCNNode(geometry: body)
+            node.name = "s:\(other.id)"; node.categoryBitMask = Self.helper
+            node.position = SCNVector3(k.x, k.y, k.z)
+            node.eulerAngles = SCNVector3(0, -k.turn * .pi / 180, 0)
+            node.addChildNode(Self.label(other.name, colour: NSColor(white: 0.7, alpha: 1), height: 0.12))
+            scn.rootNode.addChildNode(node)
+            marks[other.id] = node
+        }
+        placeCamera()
+        placeHelpers()
+        picture()
     }
 
-    private func placeRing() {
-        guard let o = scene.objects.first(where: { $0.id == selected }) else { ring.isHidden = true; return }
-        ring.isHidden = false
-        let radius = o.kind == .camera ? 0.35 : max(0.3, max(o.w, o.d) * 0.62)
-        (ring.geometry as? SCNTorus)?.ringRadius = radius
-        ring.position = SCNVector3(o.x, 0.012, o.z)
+    /// The shot's camera where the playhead has it.
+    private func placeCamera() {
+        guard let view else { rig.isHidden = true; return }
+        cameraNode.position = SCNVector3(view.x, view.y, view.z)
+        cameraNode.simdOrientation = Self.facing(view)
+        cameraNode.camera?.fieldOfView = view.fov
+        rig.isHidden = false
+        rig.position = cameraNode.position
+        rig.eulerAngles = SCNVector3(0, -view.turn * .pi / 180, 0)
+        // what it sees, as a wedge on the floor (the frame is 9 : 16, so it is narrower than it is tall)
+        let half = atan(tan(view.fov * .pi / 360) * 9 / 16)
+        let look = String(format: "%.3f", half)
+        if look != wedgeLook {
+            wedgeLook = look
+            rig.childNode(withName: "wedge", recursively: false)?.removeFromParentNode()
+            let reach = 3.2, side = tan(half) * reach
+            let g = SCNGeometry(sources: [SCNGeometrySource(vertices: [SCNVector3(0, 0, 0), SCNVector3(-side, 0, -reach), SCNVector3(side, 0, -reach)])],
+                                elements: [SCNGeometryElement(indices: [UInt32(0), 1, 2], primitiveType: .triangles)])
+            g.firstMaterial?.diffuse.contents = Self.cameraColour.withAlphaComponent(0.22)
+            g.firstMaterial?.lightingModel = .constant; g.firstMaterial?.isDoubleSided = true
+            g.firstMaterial?.blendMode = .alpha; g.firstMaterial?.writesToDepthBuffer = false
+            let wedge = SCNNode(geometry: g); wedge.name = "wedge"; wedge.categoryBitMask = Self.helper
+            rig.addChildNode(wedge)
+        }
+        rig.childNode(withName: "wedge", recursively: false)?.position.y = CGFloat(0.02 - view.y)   // flat on the floor
     }
 
-    private static func colour(_ hex: String) -> NSColor {
+    /// The pick's ring, and — for the camera — the point it looks at with the line to it.
+    private func placeHelpers() {
+        guard let scene else { return }
+        var showAim = false
+        switch picked {
+        case .object(let id):
+            if let o = scene.objects.first(where: { $0.id == id }) {
+                ring.isHidden = false
+                (ring.geometry as? SCNTorus)?.ringRadius = max(0.32, max(o.w, o.d) * 0.62)
+                ring.position = SCNVector3(o.x, 0.014, o.z)
+            } else { ring.isHidden = true }
+        case .camera:
+            if let view {
+                ring.isHidden = false
+                (ring.geometry as? SCNTorus)?.ringRadius = 0.36
+                ring.position = SCNVector3(view.x, 0.014, view.z)
+                showAim = true
+            }
+        case nil:
+            ring.isHidden = true
+        }
+        _ = showAim
+        guard let view, let shot else { aimHandle.isHidden = true; aimLine.isHidden = true; pivot.isHidden = true; followed.isHidden = true; return }
+        aimHandle.isHidden = false; aimLine.isHidden = false
+        let target = shot.target.flatMap { id in scene.objects.first { $0.id == id } }
+        // the point rides the circle round the camera, the way the camera looks; the person it follows carries a mark
+        pivot.isHidden = false
+        pivot.position = SCNVector3(view.x, 0.02, view.z)
+        var facing = view.turn
+        var end = BlockingScene.aim(of: view, reach: 2.2)
+        if let target {
+            facing = atan2(target.x - view.x, -(target.z - view.z)) * 180 / .pi
+            end = (target.x, target.z)
+            followed.isHidden = false
+            followed.position = SCNVector3(target.x, target.y + target.h + 0.32, target.z)
+            let tint = Self.colour(target.color)
+            followed.geometry?.firstMaterial?.diffuse.contents = tint
+        } else {
+            followed.isHidden = true
+        }
+        let ride = facing * .pi / 180
+        let at = (view.x + sin(ride) * Self.pivotRadius, view.z - cos(ride) * Self.pivotRadius)
+        let colour = target.map { Self.colour($0.color) } ?? NSColor.white
+        aimHandle.position = SCNVector3(at.0, 0.16, at.1)
+        aimHandle.geometry?.firstMaterial?.diffuse.contents = colour
+        let line = SCNGeometry(sources: [SCNGeometrySource(vertices: [SCNVector3(view.x, 0.03, view.z), SCNVector3(end.0, 0.03, end.1)])],
+                               elements: [SCNGeometryElement(indices: [UInt32(0), 1], primitiveType: .line)])
+        line.firstMaterial?.diffuse.contents = colour; line.firstMaterial?.lightingModel = .constant
+        aimLine.geometry = line
+    }
+
+    /// What a node of the scene is: a thing ("o:"), the shot's camera, the point it looks at, or another shot's mark ("s:").
+    func hit(_ node: SCNNode?) -> (kind: String, id: String)? {
+        var n = node
+        while let current = n {
+            if let name = current.name {
+                if name == "aim" { return ("aim", "") }
+                if name == "c:rig" { return ("camera", "") }
+                if name.hasPrefix("r:") { return ("turn", String(name.dropFirst(2))) }
+                if name.hasPrefix("o:") { return ("object", String(name.dropFirst(2))) }
+                if name.hasPrefix("s:") { return ("shot", String(name.dropFirst(2))) }
+            }
+            n = current.parent
+        }
+        return nil
+    }
+
+    static func colour(_ hex: String) -> NSColor {
         var v: UInt64 = 0
         Scanner(string: hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))).scanHexInt64(&v)
         return NSColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
@@ -195,8 +610,8 @@ final class BlockingController: ObservableObject {
         let ground = SCNNode(geometry: plane); ground.eulerAngles.x = -.pi / 2; ground.categoryBitMask = solid
         node.addChildNode(ground)
         // a line every metre, the middle ones brighter
-        var points: [SCNVector3] = [], half = side / 2
-        var bright: [SCNVector3] = []
+        let half = side / 2
+        var points: [SCNVector3] = [], bright: [SCNVector3] = []
         for k in stride(from: -half, through: half, by: 1) {
             let pair = [SCNVector3(k, 0.004, -half), SCNVector3(k, 0.004, half), SCNVector3(-half, 0.004, k), SCNVector3(half, 0.004, k)]
             if abs(k) < 0.001 { bright += pair } else { points += pair }
@@ -209,7 +624,6 @@ final class BlockingController: ObservableObject {
             return n
         }
         node.addChildNode(lines(points, 0.36)); node.addChildNode(lines(bright, 0.62))
-        half = 0
         return node
     }
 
@@ -217,18 +631,20 @@ final class BlockingController: ObservableObject {
         let shape = SCNText(string: text, extrusionDepth: 0)
         shape.font = NSFont.systemFont(ofSize: 10, weight: .bold); shape.flatness = 0.2
         shape.firstMaterial?.diffuse.contents = colour; shape.firstMaterial?.lightingModel = .constant; shape.firstMaterial?.isDoubleSided = true
+        shape.firstMaterial?.readsFromDepthBuffer = false
         let node = SCNNode(geometry: shape)
         let (lo, hi) = node.boundingBox
         node.pivot = SCNMatrix4MakeTranslation((lo.x + hi.x) / 2, lo.y, 0)
-        node.scale = SCNVector3(0.016, 0.016, 0.016)
+        node.scale = SCNVector3(0.02, 0.02, 0.02)
+        node.renderingOrder = 10
         let holder = SCNNode(); holder.addChildNode(node)
-        holder.position = SCNVector3(0, height + 0.08, 0)
+        holder.position = SCNVector3(0, height + 0.1, 0)
         holder.constraints = [SCNBillboardConstraint()]
         holder.categoryBitMask = helper; node.categoryBitMask = helper
         return holder
     }
 
-    private static func make(_ o: BlockingScene.Object, active: Bool) -> SCNNode {
+    private static func make(_ o: BlockingScene.Object) -> SCNNode {
         let node = SCNNode()
         let tint = colour(o.color)
         func solidNode(_ g: SCNGeometry, y: Double) -> SCNNode {
@@ -243,36 +659,36 @@ final class BlockingController: ObservableObject {
             node.addChildNode(solidNode(SCNCylinder(radius: o.w / 2, height: o.h), y: o.h / 2))
         case .sphere:
             node.addChildNode(solidNode(SCNSphere(radius: o.w / 2), y: o.w / 2))
-        case .person:
+        case .person, .camera:
             if let body = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "") {
-                let (lo, hi) = body.boundingBox
-                let tall = max(0.5, Double(hi.y - lo.y))
+                // the models' own heights, soles on the floor (their boxes would count the hair in, and a tall hairstyle
+                // would shrink the person)
+                let tall = o.model == "male" ? 1.81 : 1.77
                 body.scale = SCNVector3(o.h / tall, o.h / tall, o.h / tall)
-                body.position.y = -Double(lo.y) * o.h / tall
                 node.addChildNode(body)
             } else {                                              // the models are missing: a figure of simple shapes
                 node.addChildNode(solidNode(SCNCapsule(capRadius: 0.2, height: o.h * 0.86), y: o.h * 0.43))
                 node.addChildNode(solidNode(SCNSphere(radius: 0.12), y: o.h * 0.93))
             }
-            // which way they face: a small arrow on the floor in front of them
-            let arrow = SCNPyramid(width: 0.16, height: 0.2, length: 0.02)
+            // on the plan: a disc in their colour under them and an arrow the way they face
+            let disc = SCNCylinder(radius: 0.3, height: 0.01)
+            disc.firstMaterial?.diffuse.contents = tint.withAlphaComponent(0.55); disc.firstMaterial?.lightingModel = .constant
+            let d = SCNNode(geometry: disc); d.position.y = 0.008; d.categoryBitMask = helper
+            node.addChildNode(d)
+            let arrow = SCNPyramid(width: 0.22, height: 0.26, length: 0.02)
             arrow.firstMaterial?.diffuse.contents = tint; arrow.firstMaterial?.lightingModel = .constant
-            let a = SCNNode(geometry: arrow); a.eulerAngles.x = .pi / 2; a.position = SCNVector3(0, 0.01, 0.42); a.categoryBitMask = helper
+            let a = SCNNode(geometry: arrow); a.eulerAngles.x = .pi / 2; a.position = SCNVector3(0, 0.012, 0.36); a.categoryBitMask = helper
             node.addChildNode(a)
+            // the handle that turns them: at the arrow's tip, dragged round them on the plan
+            let knob = SCNSphere(radius: 0.1)
+            knob.firstMaterial?.diffuse.contents = NSColor.white; knob.firstMaterial?.lightingModel = .constant
+            let k = SCNNode(geometry: knob); k.name = "r:\(o.id)"; k.position = SCNVector3(0, 0.05, 0.66); k.categoryBitMask = helper
+            let ringShape = SCNTorus(ringRadius: 0.1, pipeRadius: 0.022)
+            ringShape.firstMaterial?.diffuse.contents = tint; ringShape.firstMaterial?.lightingModel = .constant
+            let rim = SCNNode(geometry: ringShape); rim.categoryBitMask = helper
+            k.addChildNode(rim)
+            node.addChildNode(k)
             node.addChildNode(label(o.name, colour: tint, height: o.h))
-        case .camera:
-            let camera = SCNCamera()
-            camera.fieldOfView = o.fov ?? 40; camera.zNear = 0.05; camera.zFar = 200
-            camera.categoryBitMask = solid                         // it sees the scene, not the editor's helpers
-            node.camera = camera
-            let body = SCNBox(width: 0.22, height: 0.16, length: 0.3, chamferRadius: 0.02)
-            body.firstMaterial?.diffuse.contents = active ? tint : NSColor(white: 0.55, alpha: 1); body.firstMaterial?.lightingModel = .lambert
-            let b = SCNNode(geometry: body); b.position.z = 0.17; b.categoryBitMask = helper
-            let lens = SCNCone(topRadius: 0.05, bottomRadius: 0.1, height: 0.14)
-            lens.firstMaterial?.diffuse.contents = NSColor(white: 0.2, alpha: 1); lens.firstMaterial?.lightingModel = .lambert
-            let l = SCNNode(geometry: lens); l.eulerAngles.x = .pi / 2; l.position.z = -0.03; l.categoryBitMask = helper
-            node.addChildNode(b); node.addChildNode(l)
-            node.addChildNode(label(o.name, colour: active ? tint : NSColor(white: 0.7, alpha: 1), height: 0.16))
         }
         return node
     }
@@ -298,10 +714,28 @@ final class BlockingController: ObservableObject {
         }
         // hair follows the head: fixed to its bone, where the hairstyle's file has it
         if !hair.isEmpty, let style = GLTF.load(folder.appending(path: hair + ".gltf")) {
+            // each hairstyle is drawn for one of the two heads, and they are not at the same height: on the other
+            // model it goes up or down by the difference
+            let top = ["female": 1.77, "male": 1.81]
+            let drawnFor = ["Hair_SimpleParted", "Hair_Buzzed"].contains(hair) ? "male" : "female"
+            let lift = (top[male ? "male" : "female"] ?? 1.77) - (top[drawnFor] ?? 1.77)
+            // …and the man's head is the larger one: the hairstyle grows or shrinks about the middle of the head it was drawn on
+            let size: CGFloat = (male ? "male" : "female") == drawnFor ? 1 : (male ? 1.075 : 0.94)
+            let middle = SCNVector3(0, CGFloat((top[drawnFor] ?? 1.77) - 0.11), -0.01)
+            let sized = SCNNode()
+            sized.transform = SCNMatrix4Mult(SCNMatrix4Mult(SCNMatrix4MakeTranslation(-middle.x, -middle.y, -middle.z), SCNMatrix4MakeScale(size, size, size)),
+                                             SCNMatrix4MakeTranslation(middle.x, middle.y, middle.z))
+            sized.addChildNode(style)
+            let fitted = SCNNode()
+            fitted.addChildNode(sized)
             if let head = body.childNode(withName: "Head", recursively: true) {
-                style.transform = SCNMatrix4Invert(head.worldTransform)
-                head.addChildNode(style)
-            } else { body.addChildNode(style) }
+                // fixed to the head's bone where it sits now (SceneKit's matrices go right to left: up first, then into the bone)
+                fitted.transform = SCNMatrix4Mult(SCNMatrix4MakeTranslation(0, CGFloat(lift), 0), SCNMatrix4Invert(head.worldTransform))
+                head.addChildNode(fitted)
+            } else {
+                fitted.position.y = CGFloat(lift)
+                body.addChildNode(fitted)
+            }
         }
         // arms down: each upper arm turned from where it points towards the floor
         for side in ["l", "r"] {
@@ -322,10 +756,10 @@ final class BlockingController: ObservableObject {
     static let hairstyles = ["Hair_Long", "Hair_Buns", "Hair_SimpleParted", "Hair_Buzzed", "Hair_BuzzedFemale", ""]
 }
 
-// MARK: - The editor's view
+// MARK: - The plan
 
-/// The scene seen freely: drag the empty floor to turn the view, scroll to come closer; click a thing to pick it, drag it
-/// to move it over the floor.
+/// The scene from above (or freely, in 3D): click a thing to pick it, drag it to move it over the floor; drag the camera's
+/// point onto a person and the camera follows them. Dragging the empty floor moves the plan, the wheel brings it closer.
 private struct BlockingCanvas: NSViewRepresentable {
     @ObservedObject var controller: BlockingController
 
@@ -333,22 +767,30 @@ private struct BlockingCanvas: NSViewRepresentable {
         let view = EditorView(frame: .zero, options: nil)
         view.controller = controller
         view.scene = controller.scn
-        view.pointOfView = controller.editorCamera
-        view.allowsCameraControl = true
+        view.antialiasingMode = .multisampling4X
+        view.backgroundColor = NSColor(white: 0.10, alpha: 1)
         view.defaultCameraController.interactionMode = .orbitTurntable
         view.defaultCameraController.target = SCNVector3(0, 0.9, 0)
         view.defaultCameraController.maximumVerticalAngle = 88
         view.defaultCameraController.minimumVerticalAngle = 2
-        view.antialiasingMode = .multisampling4X
-        view.backgroundColor = NSColor(white: 0.10, alpha: 1)
+        apply(view)
         return view
     }
 
-    func updateNSView(_ view: EditorView, context: Context) {}
+    func updateNSView(_ view: EditorView, context: Context) { apply(view) }
+
+    private func apply(_ view: EditorView) {
+        let want = controller.plan ? controller.planCamera : controller.freeCamera
+        if view.pointOfView !== want { view.pointOfView = want }
+        view.allowsCameraControl = !controller.plan
+    }
 
     final class EditorView: SCNView {
         weak var controller: BlockingController?
-        private var dragging: (id: String, dx: Double, dz: Double)?
+        private enum Drag { case object(String, Double, Double), camera(Double, Double), aim, turn(String), pan(NSPoint) }
+        /// While the camera's point is dragged: the first person it was drawn over.
+        private var crossed: String?
+        private var drag: Drag?
         private var moved = false
 
         override var acceptsFirstResponder: Bool { true }
@@ -366,44 +808,86 @@ private struct BlockingCanvas: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
+            guard let controller else { return }
             let p = convert(event.locationInWindow, from: nil)
-            let hits = hitTest(p, options: [.searchMode: SCNHitTestSearchMode.closest.rawValue, .categoryBitMask: BlockingController.solid | BlockingController.helper])
+            let hits = hitTest(p, options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .categoryBitMask: BlockingController.solid | BlockingController.helper])
             moved = false
-            if let controller, let id = hits.lazy.compactMap({ controller.object(of: $0.node) }).first,
-               let o = controller.scene.objects.first(where: { $0.id == id }) {
-                controller.select(id)
-                let at = floorPoint(event)
-                dragging = (id, o.x - (at?.x ?? o.x), o.z - (at?.z ?? o.z))
-                return
+            let found = hits.compactMap { controller.hit($0.node) }
+            let at = floorPoint(event)
+            // the camera's point first (it lies on a person when it follows them), then the camera, then things
+            if found.contains(where: { $0.kind == "aim" }) { drag = .aim; crossed = nil; return }
+            if let knob = found.first(where: { $0.kind == "turn" }) { controller.select(.object(knob.id)); drag = .turn(knob.id); return }
+            if found.contains(where: { $0.kind == "camera" }), let view = controller.view {
+                controller.select(.camera)
+                drag = .camera(view.x - (at?.x ?? view.x), view.z - (at?.z ?? view.z)); return
             }
-            dragging = nil
-            super.mouseDown(with: event)
+            if let other = found.first(where: { $0.kind == "shot" }) { controller.pick(shot: other.id); drag = nil; return }
+            if let thing = found.first(where: { $0.kind == "object" }), let o = controller.scene?.objects.first(where: { $0.id == thing.id }) {
+                controller.select(.object(o.id))
+                drag = .object(o.id, o.x - (at?.x ?? o.x), o.z - (at?.z ?? o.z)); return
+            }
+            if controller.plan { drag = .pan(p) } else { drag = nil; super.mouseDown(with: event) }
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let dragging, let controller else { moved = true; super.mouseDragged(with: event); return }
-            guard let at = floorPoint(event) else { return }
-            let half = controller.scene.floor / 2
+            guard let controller, let drag else { moved = true; super.mouseDragged(with: event); return }
+            moved = true
+            let half = (controller.scene?.floor ?? 12) / 2
             // to the nearest 5 cm; ⌘ = free
             let step = event.modifierFlags.contains(.command) ? 0.001 : 0.05
-            let x = min(half, max(-half, ((at.x + dragging.dx) / step).rounded() * step))
-            let z = min(half, max(-half, ((at.z + dragging.dz) / step).rounded() * step))
-            controller.update(dragging.id) { $0.x = x; $0.z = z }
+            func snapped(_ v: Double) -> Double { min(half, max(-half, (v / step).rounded() * step)) }
+            switch drag {
+            case .object(let id, let dx, let dz):
+                guard let at = floorPoint(event) else { return }
+                controller.update(id) { $0.x = snapped(at.x + dx); $0.z = snapped(at.z + dz) }
+            case .camera(let dx, let dz):
+                guard let at = floorPoint(event) else { return }
+                controller.moveCamera(x: snapped(at.x + dx), z: snapped(at.z + dz))
+            case .aim:
+                guard let at = floorPoint(event) else { return }
+                // over one person and on to another: over the first one's shoulder at the second
+                if let under = controller.person(atX: at.x, z: at.z) {
+                    if let first = crossed, first != under { controller.overShoulder(of: first, at: under); return }
+                    if crossed == nil { crossed = under }
+                }
+                if crossed == nil || controller.person(atX: at.x, z: at.z) == crossed { controller.aim(x: at.x, z: at.z) }
+            case .turn(let id):
+                // they face where the handle is pulled; to the nearest 15°, ⌘ = free
+                guard let at = floorPoint(event), let o = controller.scene?.objects.first(where: { $0.id == id }), hypot(at.x - o.x, at.z - o.z) > 0.08 else { return }
+                let angle = atan2(-(at.x - o.x), at.z - o.z) * 180 / .pi
+                let turn = event.modifierFlags.contains(.command) ? angle.rounded() : (angle / 15).rounded() * 15
+                if turn != o.turn { controller.update(id) { $0.turn = turn } }
+            case .pan(let last):
+                let p = convert(event.locationInWindow, from: nil)
+                let metres = 2 * (controller.planCamera.camera?.orthographicScale ?? 5) / Double(max(1, bounds.height))
+                controller.panPlan(dx: Double(p.x - last.x) * metres, dz: -Double(p.y - last.y) * metres)
+                self.drag = .pan(p)
+            }
         }
 
         override func mouseUp(with event: NSEvent) {
-            if dragging == nil {
-                super.mouseUp(with: event)
-                if !moved { controller?.select(nil) }                  // a click on nothing lets go of the pick
-            }
-            dragging = nil
+            if case .pan = drag, !moved { controller?.select(nil) }        // a click on nothing lets go of the pick
+            if drag == nil { super.mouseUp(with: event) }
+            drag = nil
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            guard let controller, controller.plan else { super.scrollWheel(with: event); return }
+            controller.zoomPlan(exp(-Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 0.004 : 0.04)))
+        }
+
+        override func magnify(with event: NSEvent) {
+            guard let controller, controller.plan else { super.magnify(with: event); return }
+            controller.zoomPlan(1 / (1 + Double(event.magnification)))
         }
 
         override func keyDown(with event: NSEvent) {
-            guard let controller, let id = controller.selected else { super.keyDown(with: event); return }
+            guard let controller else { super.keyDown(with: event); return }
+            if event.keyCode == 49 { controller.togglePlay(); return }           // space: play the shot
+            guard case .object(let id) = controller.picked else { super.keyDown(with: event); return }
             switch event.keyCode {
-            case 51, 117: controller.delete(id)                        // delete, forward delete
-            case 123: controller.update(id) { $0.turn -= 15 }           // ← →: turn
+            case 51, 117: controller.delete(id)                                  // delete, forward delete
+            case 123: controller.update(id) { $0.turn -= 15 }                     // ← →: turn
             case 124: controller.update(id) { $0.turn += 15 }
             default: super.keyDown(with: event)
             }
@@ -411,30 +895,58 @@ private struct BlockingCanvas: NSViewRepresentable {
     }
 }
 
-/// The scene through its active camera — what the shot will show.
+/// The scene through the shot's camera — what the shot will show. A drag turns the camera to look elsewhere (the picture
+/// follows the pointer); a double click puts a followed person back in the middle.
 private struct BlockingCameraView: NSViewRepresentable {
     @ObservedObject var controller: BlockingController
 
-    func makeNSView(context: Context) -> SCNView {
-        let view = SCNView(frame: .zero, options: nil)
+    func makeNSView(context: Context) -> LookView {
+        let view = LookView(frame: .zero, options: nil)
+        view.controller = controller
         view.scene = controller.scn
         view.allowsCameraControl = false
         view.antialiasingMode = .multisampling4X
         view.backgroundColor = NSColor(white: 0.10, alpha: 1)
-        view.pointOfView = controller.activeCameraNode
-        controller.previewView = view
+        view.pointOfView = controller.cameraNode
         return view
     }
 
-    func updateNSView(_ view: SCNView, context: Context) {
-        controller.previewView = view
-        if view.pointOfView !== controller.activeCameraNode { view.pointOfView = controller.activeCameraNode }
+    func updateNSView(_ view: LookView, context: Context) {
+        if view.pointOfView !== controller.cameraNode { view.pointOfView = controller.cameraNode }
+    }
+
+    final class LookView: SCNView {
+        weak var controller: BlockingController?
+        private var last: NSPoint?
+
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { controller?.centre(); last = nil; return }
+            last = convert(event.locationInWindow, from: nil)
+            NSCursor.closedHand.push()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let controller, let from = last, let fov = controller.view?.fov else { return }
+            let p = convert(event.locationInWindow, from: nil)
+            // the picture goes with the pointer: so many degrees a point of the view's height
+            let perPoint = fov / Double(max(1, bounds.height))
+            controller.look(dx: -Double(p.x - from.x) * perPoint, dy: -Double(p.y - from.y) * perPoint)
+            last = p
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if last != nil { NSCursor.pop() }
+            last = nil
+        }
     }
 }
 
 // MARK: - In the timeline's place
 
-/// The 3D editor: what to add along the top, the scene in the middle, the picked thing's settings on the right.
+/// The 3D editor: what to add along the top; the plan with the picked thing's settings over its corner; the scenes and
+/// their shots as cards down the right edge; the shot's little timeline with the camera's keys along the bottom.
 struct BlockingEditor: View {
     @ObservedObject var job: Job
     @ObservedObject var controller: BlockingController
@@ -447,13 +959,18 @@ struct BlockingEditor: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.rowStroke, lineWidth: 1))
                     .overlay(alignment: .bottomLeading) {
-                        Text(job.t("Тяни пустое место — крутить вид · колесо — ближе/дальше · клик — выбрать · тяни объект — двигать · ← → — повернуть · ⌫ — удалить",
-                                   "Drag the empty floor to turn the view · scroll to zoom · click to pick · drag a thing to move it · ← → turn · ⌫ delete",
-                                   "Glissez le sol vide pour tourner la vue · molette : zoom · clic : choisir · glissez un objet pour le déplacer · ← → tourner · ⌫ supprimer"))
+                        Text(controller.plan
+                             ? job.t("Тяни персонажа или камеру — двигать · кружок у стрелки — повернуть человека · белую точку камеры — на персонажа, чтобы камера следила за его головой · пустое место — двигать план · колесо — ближе",
+                                     "Drag a person or the camera to move them · the camera's white point onto a person to follow them · the empty floor to move the plan · scroll to zoom",
+                                     "Glissez une personne ou la caméra pour les déplacer · le point blanc de la caméra sur une personne pour la suivre · le sol vide pour déplacer le plan · molette : zoom")
+                             : job.t("Тяни пустое место — крутить вид · колесо — ближе · тяни объект — двигать", "Drag the empty floor to turn the view · scroll to zoom · drag a thing to move it",
+                                     "Glissez le sol vide pour tourner la vue · molette : zoom · glissez un objet pour le déplacer"))
                             .font(.system(size: 11)).foregroundStyle(Theme.muted).padding(8).allowsHitTesting(false)
                     }
-                inspector.frame(width: 250)
+                    .overlay(alignment: .topTrailing) { inspector.frame(width: 236).padding(10) }
+                cards.frame(width: 158)
             }
+            ShotTimeline(job: job, controller: controller).frame(height: 52)
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -464,28 +981,31 @@ struct BlockingEditor: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
+            add("figure.stand.dress", job.t("Женщина", "Woman", "Femme")) { controller.add(.person, named: job.t("Женщина", "Woman", "Femme"), model: "female") }
+            add("figure.stand", job.t("Мужчина", "Man", "Homme")) { controller.add(.person, named: job.t("Мужчина", "Man", "Homme"), model: "male") }
+            Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 22)
             add("cube", job.t("Куб", "Box", "Cube")) { controller.add(.box, named: job.t("Куб", "Box", "Cube")) }
             add("cylinder", job.t("Цилиндр", "Cylinder", "Cylindre")) { controller.add(.cylinder, named: job.t("Цилиндр", "Cylinder", "Cylindre")) }
             add("circle", job.t("Шар", "Sphere", "Sphère")) { controller.add(.sphere, named: job.t("Шар", "Sphere", "Sphère")) }
             add("rectangle.portrait", job.t("Стена", "Wall", "Mur")) { controller.add(.wall, named: job.t("Стена", "Wall", "Mur")) }
-            Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 22)
-            add("figure.stand.dress", job.t("Женщина", "Woman", "Femme")) { controller.add(.person, named: job.t("Женщина", "Woman", "Femme"), model: "female") }
-            add("figure.stand", job.t("Мужчина", "Man", "Homme")) { controller.add(.person, named: job.t("Мужчина", "Man", "Homme"), model: "male") }
-            Rectangle().fill(Theme.rowStroke).frame(width: 1, height: 22)
-            add("video", job.t("Камера", "Camera", "Caméra")) { controller.add(.camera, named: job.t("Камера", "Camera", "Caméra")) }
             Spacer(minLength: 0)
-            ForEach(controller.scene.cameras) { camera in
-                let on = controller.scene.activeCamera?.id == camera.id
-                Button { controller.look(through: camera.id); controller.select(camera.id) } label: {
-                    Label(camera.name, systemImage: on ? "video.fill" : "video").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        .padding(.horizontal, 10).frame(height: 30)
-                        .foregroundStyle(on ? Color.black : Theme.text)
-                        .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
-                }
-                .buttonStyle(BouncyButtonStyle())
-                .help(job.t("Предпросмотр смотрит через эту камеру", "The preview looks through this camera", "L’aperçu regarde par cette caméra"))
+            HStack(spacing: 2) {
+                mode(job.t("План", "Plan", "Plan"), "square.grid.3x3", on: controller.plan) { controller.plan = true }
+                mode("3D", "rotate.3d", on: !controller.plan) { controller.plan = false }
             }
+            .padding(3).background(Color.white.opacity(0.08), in: Capsule())
         }
+    }
+
+    private func mode(_ title: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 12).frame(height: 28)
+                .foregroundStyle(on ? Color.black : Theme.text)
+                .background { if on { Capsule().fill(Color.white) } }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func add(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
@@ -502,91 +1022,149 @@ struct BlockingEditor: View {
         .help(job.t("Добавить: \(title)", "Add: \(title)", "Ajouter : \(title)"))
     }
 
-    // MARK: The picked thing
+    // MARK: Scenes and shots
 
-    @ViewBuilder private var inspector: some View {
-        if let o = controller.scene.objects.first(where: { $0.id == controller.selected }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
-                    TextField("", text: Binding(get: { o.name }, set: { v in controller.update(o.id) { $0.name = v } }))
-                        .textFieldStyle(.plain).font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.text)
-                        .padding(.horizontal, 10).frame(height: 32)
-                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    let half = controller.scene.floor / 2
-                    row(job.t("Влево · вправо", "Left · right", "Gauche · droite"), o.x, -half...half, "%.2f м") { v in controller.update(o.id) { $0.x = v } }
-                    row(job.t("Дальше · ближе", "Far · near", "Loin · près"), o.z, -half...half, "%.2f м") { v in controller.update(o.id) { $0.z = v } }
-                    row(o.kind == .camera ? job.t("Высота камеры", "Camera height", "Hauteur de la caméra") : job.t("Над полом", "Above the floor", "Au-dessus du sol"),
-                        o.y, 0...3.5, "%.2f м") { v in controller.update(o.id) { $0.y = v } }
-                    row(job.t("Поворот", "Turn", "Rotation"), o.turn, -180...180, "%.0f°") { v in controller.update(o.id) { $0.turn = v.rounded() } }
-                    switch o.kind {
-                    case .camera:
-                        row(job.t("Наклон", "Tilt", "Inclinaison"), o.tilt, -60...60, "%.0f°") { v in controller.update(o.id) { $0.tilt = v.rounded() } }
-                        row(job.t("Угол обзора", "Field of view", "Champ de vision"), o.fov ?? 40, 12...90, "%.0f°") { v in controller.update(o.id) { $0.fov = v.rounded() } }
-                        if controller.scene.activeCamera?.id != o.id {
-                            Pill(job.t("Смотреть из этой камеры", "Look through this camera", "Regarder par cette caméra"), icon: "video.fill", primary: true) { controller.look(through: o.id) }
-                        }
-                    case .person:
-                        row(job.t("Рост", "Height", "Taille"), o.h, 1.2...2.1, "%.2f м") { v in controller.update(o.id) { $0.h = (v * 100).rounded() / 100 } }
-                        choice(job.t("Кто", "Who", "Qui"), [("female", job.t("Женщина", "Woman", "Femme")), ("male", job.t("Мужчина", "Man", "Homme"))], o.model ?? "female") { v in
-                            controller.update(o.id) { $0.model = v }
-                        }
-                        choice(job.t("Кожа", "Skin", "Peau"), [("light", job.t("Светлая", "Light", "Claire")), ("dark", job.t("Тёмная", "Dark", "Foncée")),
-                                                                 ("mannequin", job.t("Манекен", "Mannequin", "Mannequin"))], o.skin ?? "light") { v in
-                            controller.update(o.id) { $0.skin = v }
-                        }
-                        choice(job.t("Причёска", "Hair", "Coiffure"), BlockingController.hairstyles.map { ($0, hairName($0)) }, o.hair ?? "") { v in
-                            controller.update(o.id) { $0.hair = v }
-                        }
-                        swatches(o)
-                    default:
-                        row(job.t("Ширина", "Width", "Largeur"), o.w, 0.05...8, "%.2f м") { v in controller.update(o.id) { $0.w = v; if o.kind != .box && o.kind != .wall { $0.d = v } } }
-                        if o.kind != .sphere { row(job.t("Высота", "Height", "Hauteur"), o.h, 0.05...4, "%.2f м") { v in controller.update(o.id) { $0.h = v } } }
-                        if o.kind == .box || o.kind == .wall { row(job.t("Глубина", "Depth", "Profondeur"), o.d, 0.02...8, "%.2f м") { v in controller.update(o.id) { $0.d = v } } }
-                        swatches(o)
-                    }
-                    HStack(spacing: 8) {
-                        Pill(job.t("Копия", "Duplicate", "Dupliquer"), icon: "plus.square.on.square") { controller.duplicate(o.id) }
-                        Pill(job.t("Удалить", "Delete", "Supprimer"), icon: "trash", destructive: true) { controller.delete(o.id) }
-                    }
-                    .padding(.top, 2)
-                }
-                .padding(12)
-            }
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.rowStroke, lineWidth: 1))
-        } else {
+    private var cards: some View {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(job.t("В сцене", "In the scene", "Dans la scène")).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(controller.scene.objects) { o in
-                            Button { controller.select(o.id) } label: {
-                                Label(o.name, systemImage: icon(o)).font(.system(size: 12.5)).foregroundStyle(Theme.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 28)
-                                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
+                header(job.t("Сцены", "Scenes", "Scènes")) { controller.addScene() }
+                ForEach(controller.file.scenes) { scene in
+                    let on = scene.id == controller.scene?.id
+                    Button { controller.pick(scene: scene.id) } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(scene.name).font(.system(size: 13, weight: .bold)).foregroundStyle(on ? Color.black : Theme.text).lineLimit(1)
+                            Text(job.t("шотов: \(scene.shots.count) · людей: \(scene.people.count)", "\(scene.shots.count) shot(s) · \(scene.people.count) people", "\(scene.shots.count) plan(s) · \(scene.people.count) pers."))
+                                .font(.system(size: 10.5)).foregroundStyle(on ? Color.black.opacity(0.6) : Theme.muted).lineLimit(1)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(on ? Color.white : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(BouncyButtonStyle())
+                    .contextMenu {
+                        Button(job.t("Удалить сцену", "Delete the scene", "Supprimer la scène"), role: .destructive) { controller.deleteScene(scene.id) }
+                            .disabled(controller.file.scenes.count < 2)
                     }
                 }
-                Text(job.t("Выбери объект в сцене или в списке — здесь появятся его настройки.", "Pick a thing in the scene or in the list — its settings show here.", "Choisissez un objet dans la scène ou la liste — ses réglages s’affichent ici."))
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                header(job.t("Шоты", "Shots", "Plans")) { controller.addShot() }.padding(.top, 6)
+                ForEach(controller.scene?.shots ?? []) { shot in
+                    let on = shot.id == controller.shot?.id
+                    Button { controller.pick(shot: shot.id) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Color.black.aspectRatio(9.0 / 16, contentMode: .fit)
+                                .overlay { if let image = controller.thumbs[shot.id] { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) } }
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            Text(shot.name).font(.system(size: 12.5, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
+                            Text(framing(shot.framing) + String(format: " · %.1f с", shot.duration) + (shot.keys.count > 1 ? " · ◆\(shot.keys.count)" : ""))
+                                .font(.system(size: 10.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                        .padding(7)
+                        .background(on ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(on ? Color.white.opacity(0.85) : Theme.rowStroke, lineWidth: on ? 2 : 1))
+                    }
+                    .buttonStyle(BouncyButtonStyle())
+                    .contextMenu {
+                        Button(job.t("Удалить шот", "Delete the shot", "Supprimer le plan"), role: .destructive) { controller.deleteShot(shot.id) }
+                            .disabled((controller.scene?.shots.count ?? 0) < 2)
+                    }
+                }
             }
-            .padding(12)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.rowStroke, lineWidth: 1))
         }
     }
 
-    private func icon(_ o: BlockingScene.Object) -> String {
-        switch o.kind {
-        case .box: return "cube"
-        case .cylinder: return "cylinder"
-        case .sphere: return "circle"
-        case .wall: return "rectangle.portrait"
-        case .person: return o.model == "male" ? "figure.stand" : "figure.stand.dress"
-        case .camera: return "video"
+    private func header(_ title: String, add: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title).font(.system(size: 11.5, weight: .bold)).foregroundStyle(Theme.muted)
+            Spacer()
+            Button(action: add) {
+                Image(systemName: "plus").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.text)
+                    .frame(width: 24, height: 24).background(Color.white.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(BouncyButtonStyle())
+        }
+    }
+
+    func framing(_ f: BlockingScene.Framing) -> String { BlockingPreview.title(f, job) }
+
+    // MARK: The picked thing
+
+    @ViewBuilder private var inspector: some View {
+        switch controller.picked {
+        case .object(let id):
+            if let o = controller.scene?.objects.first(where: { $0.id == id }) { panel { thing(o) } }
+        case .camera:
+            if let shot = controller.shot, let view = controller.view { panel { camera(shot, view) } }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 8) { content() }.padding(11)
+        }
+        .frame(maxHeight: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .glassBar(16)
+    }
+
+    private func name(_ text: String, set: @escaping (String) -> Void) -> some View {
+        TextField("", text: Binding(get: { text }, set: set))
+            .textFieldStyle(.plain).font(.system(size: 13.5, weight: .bold)).foregroundStyle(Theme.text)
+            .padding(.horizontal, 9).frame(height: 30)
+            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder private func camera(_ shot: BlockingScene.Shot, _ view: BlockingScene.Key) -> some View {
+        name(shot.name) { v in controller.updateShot { $0.name = v } }
+        if let target = shot.target.flatMap({ id in controller.scene?.objects.first { $0.id == id } }) {
+            HStack(spacing: 6) {
+                Image(systemName: "scope").foregroundStyle(Color(nsColor: BlockingController.colour(target.color)))
+                Text(job.t("Следит за: \(target.name)", "Follows: \(target.name)", "Suit : \(target.name)")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 0)
+                Button { controller.updateShot { $0.target = nil; $0.framing = .free } } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.text).frame(width: 20, height: 20).background(Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain).help(job.t("Отвязать камеру", "Let go of them", "Détacher la caméra"))
+            }
+        } else {
+            Text(job.t("Потяни белую точку на персонажа — камера будет следить за ним.", "Drag the white point onto a person and the camera follows them.", "Glissez le point blanc sur une personne : la caméra la suivra."))
+                .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        row(job.t("Высота камеры", "Camera height", "Hauteur de la caméra"), view.y, 0.1...3.5, "%.2f м") { v in controller.setCamera { $0.y = (v * 100).rounded() / 100 } }
+        if shot.target == nil {
+            row(job.t("Поворот", "Turn", "Rotation"), view.turn, -180...180, "%.0f°") { v in controller.setCamera { $0.turn = v.rounded() } }
+            row(job.t("Наклон", "Tilt", "Inclinaison"), view.tilt, -60...60, "%.0f°") { v in controller.setCamera { $0.tilt = v.rounded() } }
+        }
+        if shot.framing == .free || shot.target == nil {
+            row(job.t("Угол обзора", "Field of view", "Champ de vision"), view.fov, 8...90, "%.0f°") { v in controller.setCamera { $0.fov = v.rounded() } }
+        }
+    }
+
+    @ViewBuilder private func thing(_ o: BlockingScene.Object) -> some View {
+        name(o.name) { v in controller.update(o.id) { $0.name = v } }
+        row(job.t("Поворот", "Turn", "Rotation"), o.turn, -180...180, "%.0f°") { v in controller.update(o.id) { $0.turn = v.rounded() } }
+        if o.kind == .person {
+            row(job.t("Рост", "Height", "Taille"), o.h, 1.2...2.1, "%.2f м") { v in controller.update(o.id) { $0.h = (v * 100).rounded() / 100 } }
+            choice(job.t("Кто", "Who", "Qui"), [("female", job.t("Женщина", "Woman", "Femme")), ("male", job.t("Мужчина", "Man", "Homme"))], o.model ?? "female") { v in
+                controller.update(o.id) { $0.model = v }
+            }
+            choice(job.t("Кожа", "Skin", "Peau"), [("light", job.t("Светлая", "Light", "Claire")), ("dark", job.t("Тёмная", "Dark", "Foncée")),
+                                                     ("mannequin", job.t("Манекен", "Mannequin", "Mannequin"))], o.skin ?? "light") { v in
+                controller.update(o.id) { $0.skin = v }
+            }
+            choice(job.t("Причёска", "Hair", "Coiffure"), BlockingController.hairstyles.map { ($0, hairName($0)) }, o.hair ?? "") { v in
+                controller.update(o.id) { $0.hair = v }
+            }
+        } else {
+            row(job.t("Над полом", "Above the floor", "Au-dessus du sol"), o.y, 0...3.5, "%.2f м") { v in controller.update(o.id) { $0.y = v } }
+            row(job.t("Ширина", "Width", "Largeur"), o.w, 0.05...8, "%.2f м") { v in controller.update(o.id) { $0.w = v; if o.kind != .box && o.kind != .wall { $0.d = v } } }
+            if o.kind != .sphere { row(job.t("Высота", "Height", "Hauteur"), o.h, 0.05...4, "%.2f м") { v in controller.update(o.id) { $0.h = v } } }
+            if o.kind == .box || o.kind == .wall { row(job.t("Глубина", "Depth", "Profondeur"), o.d, 0.02...8, "%.2f м") { v in controller.update(o.id) { $0.d = v } } }
+        }
+        swatches(o)
+        HStack(spacing: 8) {
+            Pill(job.t("Копия", "Duplicate", "Dupliquer"), icon: "plus.square.on.square") { controller.duplicate(o.id) }
+            Pill(job.t("Удалить", "Delete", "Supprimer"), icon: "trash", destructive: true) { controller.delete(o.id) }
         }
     }
 
@@ -621,7 +1199,7 @@ struct BlockingEditor: View {
                     Button { set(option.0) } label: {
                         Text(option.1).font(.system(size: 11.5, weight: .semibold)).padding(.horizontal, 9).frame(height: 26)
                             .foregroundStyle(on ? Color.black : Theme.text)
-                            .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                            .background(on ? Color.white : Color.white.opacity(0.12), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -631,19 +1209,107 @@ struct BlockingEditor: View {
 
     private func swatches(_ o: BlockingScene.Object) -> some View {
         let colours = BlockingScene.palette + ["#9AA3AD", "#C9CED4", "#5B6470", "#E8D9C3"]
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(o.kind == .person ? job.t("Цвет подписи", "Label colour", "Couleur de l’étiquette") : job.t("Цвет", "Colour", "Couleur"))
-                .font(.system(size: 11.5)).foregroundStyle(Theme.muted)
-            HStack(spacing: 6) {
-                ForEach(colours, id: \.self) { hex in
-                    Button { controller.update(o.id) { $0.color = hex } } label: {
-                        Circle().fill(Color(nsColor: NSColor(hexString: hex))).frame(width: 18, height: 18)
-                            .overlay(Circle().stroke(Color.white, lineWidth: o.color == hex ? 2 : 0))
-                    }
-                    .buttonStyle(.plain)
+        return HStack(spacing: 6) {
+            ForEach(colours, id: \.self) { hex in
+                Button { controller.update(o.id) { $0.color = hex } } label: {
+                    Circle().fill(Color(nsColor: BlockingController.colour(hex))).frame(width: 17, height: 17)
+                        .overlay(Circle().stroke(Color.white, lineWidth: o.color == hex ? 2 : 0))
                 }
+                .buttonStyle(.plain)
             }
         }
+    }
+}
+
+// MARK: - The shot's little timeline
+
+/// Along the bottom of the 3D editor: play the shot, drag the playhead, and the camera's keys as diamonds — add one where
+/// the playhead stands (or just move the camera there), drag one to another moment, take one away.
+private struct ShotTimeline: View {
+    @ObservedObject var job: Job
+    @ObservedObject var controller: BlockingController
+
+    var body: some View {
+        let shot = controller.shot
+        let duration = max(0.5, shot?.duration ?? 4)
+        HStack(spacing: 10) {
+            Button { controller.togglePlay() } label: {
+                Image(systemName: controller.playing ? "pause.fill" : "play.fill").font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.black).frame(width: 38, height: 38).background(Color.white, in: Circle())
+            }
+            .buttonStyle(BouncyButtonStyle())
+            .help(job.t("Проиграть движение камеры (пробел)", "Play the camera's move (space)", "Lire le mouvement de la caméra (espace)"))
+            Text(String(format: "%.1f / %.1f с", controller.time, duration)).font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.text).frame(width: 84, alignment: .leading)
+            GeometryReader { proxy in
+                let w = max(1, proxy.size.width - 16)
+                let x: (Double) -> CGFloat = { t in 8 + CGFloat(t / duration) * w }
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.07))
+                    ForEach(0...Int(duration.rounded(.down)), id: \.self) { s in
+                        Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1, height: 9).offset(x: x(Double(s)), y: 0)
+                        Text("\(s)").font(.system(size: 9.5).monospacedDigit()).foregroundStyle(Theme.muted).offset(x: x(Double(s)) + 3, y: 1)
+                    }
+                    // the stretch the camera moves over
+                    if let keys = shot?.keys, keys.count > 1, let a = keys.first, let b = keys.last {
+                        Capsule().fill(Color(nsColor: BlockingController.cameraColour).opacity(0.35))
+                            .frame(width: max(2, x(b.t) - x(a.t)), height: 4).offset(x: x(a.t), y: proxy.size.height - 17)
+                    }
+                    Rectangle().fill(Color.white).frame(width: 2, height: proxy.size.height).offset(x: x(controller.time) - 1)
+                    ForEach(Array((shot?.keys ?? []).enumerated()), id: \.offset) { k, key in
+                        let on = abs(key.t - controller.time) < 0.04
+                        Rectangle().fill(Color(nsColor: BlockingController.cameraColour))
+                            .frame(width: 11, height: 11).rotationEffect(.degrees(45))
+                            .overlay(Rectangle().stroke(Color.white, lineWidth: on ? 2 : 0).rotationEffect(.degrees(45)))
+                            .contentShape(Rectangle().inset(by: -6))
+                            .offset(x: x(key.t) - 5.5, y: proxy.size.height - 20.5)
+                            .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("shot-track"))
+                                .onChanged { g in let t = Double((g.location.x - 8) / w) * duration; controller.moveKey(k, to: t); controller.seek(min(duration, max(0, (t * 30).rounded() / 30))) })
+                            .onTapGesture { controller.seek(key.t) }
+                            .help(job.t("Ключ камеры — тяни по времени", "A camera key — drag it in time", "Clé de caméra — glissez-la dans le temps"))
+                    }
+                }
+                .coordinateSpace(name: "shot-track")
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                    controller.stop()
+                    controller.seek(Double((g.location.x - 8) / w) * duration)
+                })
+            }
+            let onKey = shot?.key(at: controller.time) != nil
+            small(onKey ? "diamond.fill" : "diamond", job.t(onKey ? "Ключ есть" : "Ключ", onKey ? "Key set" : "Key", onKey ? "Clé posée" : "Clé")) { controller.addKey() }
+                .disabled(onKey)
+                .help(job.t("Поставить ключ камеры здесь. Можно и просто подвинуть камеру в этот момент — ключ появится сам.", "Set a camera key here. Or just move the camera at this moment — the key appears by itself.", "Poser une clé ici. Ou déplacez simplement la caméra à cet instant — la clé apparaît d’elle-même."))
+            small("minus.diamond", job.t("Убрать", "Remove", "Retirer")) { controller.removeKey() }
+                .disabled(!onKey || (shot?.keys.count ?? 0) < 2)
+            HStack(spacing: 4) {
+                step("minus") { controller.updateShot { shot in
+                    shot.duration = max(1, shot.duration - 0.5)
+                    for k in shot.keys.indices { shot.keys[k].t = min(shot.keys[k].t, shot.duration) }
+                }
+                controller.seek(controller.time) }
+                Text(String(format: "%.1f с", duration)).font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.text).frame(width: 40)
+                step("plus") { controller.updateShot { $0.duration = min(30, $0.duration + 0.5) } }
+            }
+            .help(job.t("Длина шота", "The shot's length", "Durée du plan"))
+        }
+    }
+
+    private func small(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.text)
+                .padding(.horizontal, 10).frame(height: 32)
+                .background(Theme.rowFill, in: Capsule()).overlay(Capsule().stroke(Theme.rowStroke, lineWidth: 1))
+        }
+        .buttonStyle(BouncyButtonStyle())
+    }
+
+    private func step(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.text)
+                .frame(width: 24, height: 24).background(Color.white.opacity(0.12), in: Circle())
+        }
+        .buttonStyle(BouncyButtonStyle())
     }
 }
 
@@ -673,50 +1339,60 @@ private struct FlowRow: Layout {
     }
 }
 
-private extension NSColor {
-    convenience init(hexString: String) {
-        var v: UInt64 = 0
-        Scanner(string: hexString.trimmingCharacters(in: CharacterSet(charactersIn: "#"))).scanHexInt64(&v)
-        self.init(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
-    }
-}
-
 // MARK: - In the preview
 
-/// The preview while the 3D stage is open: the scene through its active camera, and the button that takes its picture.
+/// The preview while the 3D stage is open: the scene through the shot's camera at the playhead, how tight it frames, and
+/// the button that takes its picture.
 struct BlockingPreview: View {
     @ObservedObject var job: Job
     @ObservedObject var controller: BlockingController
 
+    @MainActor static func title(_ f: BlockingScene.Framing, _ job: Job) -> String {
+        switch f {
+        case .wide: return job.t("Общий", "Wide", "Large")
+        case .medium: return job.t("Портрет", "Medium", "Portrait")
+        case .close: return job.t("Лицо", "Close-up", "Gros plan")
+        case .free: return job.t("Свободно", "Free", "Libre")
+        }
+    }
+
     var body: some View {
         ZStack {
             Color.black
-            if controller.scene.activeCamera != nil {
-                BlockingCameraView(controller: controller)
-            } else {
-                Text(job.t("Добавь камеру — здесь будет вид из неё", "Add a camera — its view shows here", "Ajoutez une caméra — sa vue s’affiche ici"))
-                    .font(.system(size: 14)).foregroundStyle(Theme.muted)
-            }
-            VStack {
-                if let camera = controller.scene.activeCamera {
-                    Label(camera.name, systemImage: "video.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+            BlockingCameraView(controller: controller)
+            VStack(spacing: 8) {
+                if let scene = controller.scene, let shot = controller.shot {
+                    Label("\(scene.name) · \(shot.name)", systemImage: "video.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                         .padding(.horizontal, 14).frame(height: 34).glassBar(17).padding(.top, 12)
                 }
                 Spacer()
-                if controller.scene.activeCamera != nil {
-                    Button {
-                        if let url = controller.takeShot() {
-                            job.show(job.t("Снимок сохранён: \(url.lastPathComponent)", "Picture saved: \(url.lastPathComponent)", "Image enregistrée : \(url.lastPathComponent)"), isError: false)
+                // how tight: the whole figure, chest up, the face — or as the camera is set by hand
+                HStack(spacing: 2) {
+                    ForEach(BlockingScene.Framing.allCases, id: \.self) { f in
+                        let on = controller.shot?.framing == f
+                        Button { controller.setFraming(f) } label: {
+                            Text(Self.title(f, job)).font(.system(size: 12, weight: on ? .bold : .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                                .foregroundStyle(on ? Color.black : Theme.text)
+                                .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: 32)
+                                .background { if on { Capsule().fill(Color.white) } }
+                                .contentShape(Capsule())
                         }
-                    } label: {
-                        Label(job.t("Снимок из камеры", "Take a picture", "Prendre une image"), systemImage: "camera.fill")
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
-                            .padding(.horizontal, 16).frame(height: 44).glassBar(22)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(BouncyButtonStyle())
-                    .help(job.t("Сохраняет кадр из этой камеры в папку ролика — для промптов сессий", "Saves this camera's frame into the ad's folder — for the sessions' prompts", "Enregistre l’image de cette caméra dans le dossier de la pub — pour les prompts des sessions"))
-                    .padding(.bottom, 12)
                 }
+                .padding(4).glassBar(20).padding(.horizontal, 12)
+                Button {
+                    if let url = controller.takeShot() {
+                        job.show(job.t("Снимок сохранён: \(url.lastPathComponent)", "Picture saved: \(url.lastPathComponent)", "Image enregistrée : \(url.lastPathComponent)"), isError: false)
+                    }
+                } label: {
+                    Label(job.t("Снимок из камеры", "Take a picture", "Prendre une image"), systemImage: "camera.fill")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                        .padding(.horizontal, 16).frame(height: 40).glassBar(20)
+                }
+                .buttonStyle(BouncyButtonStyle())
+                .help(job.t("Сохраняет кадр этого шота в папку ролика — для промптов сессий", "Saves this shot's frame into the ad's folder — for the sessions' prompts", "Enregistre l’image de ce plan dans le dossier de la pub — pour les prompts des sessions"))
+                .padding(.bottom, 12)
             }
         }
     }

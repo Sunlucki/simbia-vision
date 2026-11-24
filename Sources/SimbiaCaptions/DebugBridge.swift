@@ -193,30 +193,49 @@ import SimbiaCore
             job.markPipeline(verdict, note: words.dropFirst(2).joined(separator: " ")); return "marked, now at \(job.pipelineItem ?? "-")"
         case "stagepress":                     // stagepress good|fix|reject|off: the mark's field opened, as a press on its icon
             job.pipelinePending = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)); return "pending \(job.pipelinePending?.rawValue ?? "-")"
-        case "block":                          // the 3D stage: block add <kind> [model] | sel <#> | set <#> x|z|y|turn|tilt|fov|h <v> | cam <#> | shot | list
+        case "block":                          // the 3D stage: add <kind> [model] | sel <#>|cam|off | set <#> x|z|turn|h <v> | cam x|z|y|turn|fov <v> | aim <x> <z> |
+                                               // frame wide|medium|close|free | key add|del | seek <t> | shot add | scene add | mode plan|3d | take | view <path> | list
             let c = job.blocking
             let k = Int(words[safe: 2] ?? "") ?? -1
+            let objects = c.scene?.objects ?? []
             switch words[safe: 1] {
             case "add": if let kind = words[safe: 2].flatMap(BlockingScene.Kind.init(rawValue:)) { c.add(kind, named: words[safe: 2] ?? "", model: words[safe: 3]) }
-            case "sel": c.select(c.scene.objects[safe: k]?.id)
-            case "cam": if let o = c.scene.objects[safe: k] { c.look(through: o.id) }
+            case "sel": c.select(words[safe: 2] == "cam" ? .camera : objects[safe: k].map { .object($0.id) })
             case "set":
-                if let o = c.scene.objects[safe: k], let v = Double(words[safe: 4] ?? "") {
+                if let o = objects[safe: k], let v = Double(words[safe: 4] ?? "") {
                     c.update(o.id) { o in
-                        switch words[safe: 3] {
-                        case "x": o.x = v; case "z": o.z = v; case "y": o.y = v; case "turn": o.turn = v; case "tilt": o.tilt = v
-                        case "fov": o.fov = v; case "h": o.h = v; case "w": o.w = v; default: break
-                        }
+                        switch words[safe: 3] { case "x": o.x = v; case "z": o.z = v; case "y": o.y = v; case "turn": o.turn = v; case "h": o.h = v; case "w": o.w = v; default: break }
                     }
                 }
-            case "shot": return "shot \(c.takeShot()?.path ?? "none")"
-            case "view":                       // block view <path>: the editor's own view, drawn off screen
-                guard let path = words[safe: 2], let tiff = c.editorPicture().tiffRepresentation,
+            case "who":                        // block who <#> hair|skin|model <value>
+                if let o = objects[safe: k], let v = words[safe: 4] {
+                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; default: break } }
+                }
+            case "cam":
+                if let v = Double(words[safe: 3] ?? "") {
+                    c.setCamera { key in
+                        switch words[safe: 2] { case "x": key.x = v; case "z": key.z = v; case "y": key.y = v; case "turn": key.turn = v; case "tilt": key.tilt = v; case "fov": key.fov = v; default: break }
+                    }
+                }
+            case "aim": if let x = Double(words[safe: 2] ?? ""), let z = Double(words[safe: 3] ?? "") { c.aim(x: x, z: z) }
+            case "ots": if let a = objects[safe: k], let b = objects[safe: Int(words[safe: 3] ?? "") ?? -1] { c.overShoulder(of: a.id, at: b.id) }
+            case "look": if let x = Double(words[safe: 2] ?? ""), let y = Double(words[safe: 3] ?? "") { c.look(dx: x, dy: y) }
+            case "frame": if let f = words[safe: 2].flatMap(BlockingScene.Framing.init(rawValue:)) { c.setFraming(f) }
+            case "key": if words[safe: 2] == "del" { c.removeKey() } else { c.addKey() }
+            case "seek": if let t = Double(words[safe: 2] ?? "") { c.seek(t) }
+            case "shot": c.addShot()
+            case "scene": c.addScene()
+            case "mode": c.plan = words[safe: 2] != "3d"
+            case "take": return "shot \(c.takeShot()?.path ?? "none")"
+            case "view":                       // the editor's own view (the plan or 3D), drawn off screen
+                guard words.count > 2, let tiff = c.editorPicture().tiffRepresentation,
                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "block view <path>" }
-                try? png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); _ = path; return "wrote"
+                try? png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); return "wrote"
             default: break
             }
-            return c.scene.objects.enumerated().map { "\($0.offset) \($0.element.kind.rawValue) «\($0.element.name)» \($0.element.x),\($0.element.y),\($0.element.z) turn \($0.element.turn)" }.joined(separator: " | ")
+            let shot = c.shot
+            return "scene \(c.scene?.name ?? "-") shot \(shot?.name ?? "-") t \(c.time) framing \(shot?.framing.rawValue ?? "-") target \(shot?.target ?? "-") keys \(shot?.keys.map { String(format: "%.2f", $0.t) }.joined(separator: ",") ?? "") cam \(c.view.map { String(format: "%.2f,%.2f,%.2f turn %.0f tilt %.0f fov %.0f", $0.x, $0.y, $0.z, $0.turn, $0.tilt, $0.fov) } ?? "-") | "
+                + (c.scene?.objects ?? []).enumerated().map { "\($0.offset) \($0.element.kind.rawValue) «\($0.element.name)» \($0.element.x),\($0.element.z)" }.joined(separator: " | ")
         case "stagefull":                      // stagefull [off]: the picked take across the whole window
             job.pipelineFull = words[safe: 1] != "off"; return "full \(job.pipelineFull)"
         case "stageconfirm":                   // stageconfirm [off]
