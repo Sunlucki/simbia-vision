@@ -513,7 +513,7 @@ enum Frame {
             let later = next.map { mirrored(fill(lipped(Rotation.apply(oriented(CIImage(cvPixelBuffer: $0, options: [.colorSpace: NSNull()]), instruction.orientation),
                                                                        degrees: shot.rotation, aspect: size.width / size.height), t + instruction.step),
                                                  size: size, zoom: after.zoom, pan: after.pan), shot, size) }
-            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: look.motionBlur)
+            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: look.motionBlur, fine: context.drawsOverlay)
         }
         // across the cut: the smear of a shot that ended moving fast fades out over the next one's first frames,
         // and a shot that starts with a whip builds its smear up over the last frames before it

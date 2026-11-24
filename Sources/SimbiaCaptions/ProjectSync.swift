@@ -58,6 +58,8 @@ struct SyncStatus: Equatable {
     var applying = false
     var subscriptions: Set<AnyCancellable> = []
     var timer: Timer?
+    /// Counts the checks asked for, so a background one that an edit has overtaken is dropped.
+    var issueRun = 0
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
     var buildTask: Task<Void, Never>?
@@ -225,7 +227,7 @@ extension Job {
         Publishers.MergeMany([$cues.map { _ in () }.eraseToAnyPublisher(), $captionStyle.map { _ in () }.eraseToAnyPublisher(),
                               $project.map { _ in () }.eraseToAnyPublisher(), $glossary.map { _ in () }.eraseToAnyPublisher()])
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
-            .sink { [weak self] in MainActor.assumeIsolated { self?.loadVoice(); self?.loadCuts(); self?.refreshIssues() } }
+            .sink { [weak self] in MainActor.assumeIsolated { self?.loadVoice(); self?.loadCuts(); self?.refreshIssuesSoon() } }
             .store(in: &sync.subscriptions)
 
         sync.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in

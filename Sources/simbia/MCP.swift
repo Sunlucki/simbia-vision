@@ -9,6 +9,11 @@ enum MCPServer {
     static let version = "2025-06-18"
 
     static func run() async {
+        // the session that started this server is gone without closing the pipe (it crashed): don't stay behind
+        let orphan = DispatchSource.makeTimerSource(queue: .global(qos: .background))
+        orphan.schedule(deadline: .now() + 10, repeating: 10, leeway: .seconds(5))
+        orphan.setEventHandler { if getppid() == 1 { exit(0) } }
+        orphan.resume()
         while let line = readLine(strippingNewline: true) {
             guard !line.trimmingCharacters(in: .whitespaces).isEmpty,
                   let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }

@@ -34,7 +34,8 @@ enum MotionBlur {
     /// `current` and `previous` are the filled canvas pictures of the same shot, one source frame apart.
     /// `shutter` is the shutter angle as a fraction of a full turn (0.5 = 180°). Returns `current` when it can't blur.
     /// `next` (one source frame after) is used when `previous` turns out to be a copy of this frame.
-    static func apply(_ current: CIImage, previous: CIImage, next: CIImage? = nil, size: CGSize, shutter: Double) -> CIImage {
+    /// `fine`: export and stills; the preview measures the motion more roughly, which is quicker and reads the same in motion.
+    static func apply(_ current: CIImage, previous: CIImage, next: CIImage? = nil, size: CGSize, shutter: Double, fine: Bool = true) -> CIImage {
         guard shutter > 0.001, let ci, let queue, let pipeline, let cache else { return current }
         let w = Int(size.width), h = Int(size.height)
         let fw = flowWidth, fh = max(2, Int((Double(flowWidth) * size.height / size.width).rounded()))
@@ -68,7 +69,7 @@ enum MotionBlur {
         }
         let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: to, options: [:])
         request.revision = VNGenerateOpticalFlowRequestRevision1
-        request.computationAccuracy = .medium
+        request.computationAccuracy = fine ? .medium : .low
         request.outputPixelFormat = kCVPixelFormatType_TwoComponent32Float
         guard (try? VNImageRequestHandler(cvPixelBuffer: from, options: [:]).perform([request])) != nil,
               let flow = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer else { return current }

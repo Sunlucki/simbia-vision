@@ -69,6 +69,9 @@ struct Tween: Sendable {
         let rect = CGRect(x: 0, y: 0, width: fw, height: fh)
         ci.render(CIImage(cvPixelBuffer: a, options: [.colorSpace: NSNull()]).transformed(by: small), to: sa, bounds: rect, colorSpace: MotionBlur.srgb)
         ci.render(CIImage(cvPixelBuffer: b, options: [.colorSpace: NSNull()]).transformed(by: small), to: sb, bounds: rect, colorSpace: MotionBlur.srgb)
+        // the next frame is another picture (a cut inside a generated clip): nothing lies between the two — the caller
+        // shows this frame instead of a blend of two angles
+        if MotionBlur.distance(sa, sb) > MotionBlur.cutCertain { return nil }
         func flow(_ from: CVPixelBuffer, _ to: CVPixelBuffer) -> CVPixelBuffer? {
             let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: to, options: [:])
             request.revision = VNGenerateOpticalFlowRequestRevision1

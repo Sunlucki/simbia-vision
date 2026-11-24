@@ -13,7 +13,23 @@ extension Job {
     // MARK: Checks
 
     func refreshIssues() {
+        sync.issueRun += 1                               // a check still running in the background is out of date now
         issues = document().issues(voice: sync.voice, glossary: glossary, projectURL: projectURL)
+    }
+
+    /// The checks after an edit, worked out off the main thread (they read every caption and look files up on the
+    /// disk): the window stays quick, the list follows a moment later. The last edit's result is the one kept.
+    func refreshIssuesSoon() {
+        let doc = document(), voice = sync.voice, glossary = glossary, url = projectURL
+        sync.issueRun += 1
+        let run = sync.issueRun
+        Task.detached(priority: .utility) { [weak self] in
+            let found = doc.issues(voice: voice, glossary: glossary, projectURL: url)
+            await MainActor.run {
+                guard let self, self.sync.issueRun == run else { return }
+                self.issues = found
+            }
+        }
     }
 
     /// The voice's loudness, worked out again when the voice clips change; the checks follow it.
@@ -28,7 +44,7 @@ extension Job {
             let voice = await VoiceActivity.of(project, projectURL: url)
             guard let self, self.sync.voiceKey == key else { return }
             self.sync.voice = voice
-            self.refreshIssues()
+            self.refreshIssuesSoon()
         }
     }
 

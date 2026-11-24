@@ -50,10 +50,19 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict></array>
 </dict></plist>
 PLIST
-# Signed as one app (ad hoc, there is no developer certificate): the helper first, then the bundle with its resources,
-# so a copy in /Applications opens as an ordinary app. A new build is a new signature: macOS asks once again for the disk.
-codesign --force --sign - --identifier local.simbia.captions.simbia "$APP_DIR/Contents/MacOS/simbia"
-codesign --force --sign - --identifier local.simbia.captions "$APP_DIR"
+# Signed as one app (there is no developer certificate): the helper first, then the bundle with its resources,
+# so a copy in /Applications opens as an ordinary app.
+# With the local signing identity (Portable/Signing, its own keychain: nothing of the user's is touched) the app is the
+# same app to macOS build after build, so the disk access granted once stays; without it, ad hoc as before.
+SIGN_KEYCHAIN="$(cd .. && pwd)/Signing/simbia-signing.keychain-db"      # `security` wants the whole path
+SIGN_ARGS=(--sign -)
+if [ -f "$SIGN_KEYCHAIN" ] && security unlock-keychain -p simbia "$SIGN_KEYCHAIN" 2>/dev/null; then
+  SIGN_ARGS=(--keychain "$SIGN_KEYCHAIN" --sign "Simbia Local Signing")
+fi
+codesign --force "${SIGN_ARGS[@]}" --identifier local.simbia.captions.simbia "$APP_DIR/Contents/MacOS/simbia" \
+  || codesign --force --sign - --identifier local.simbia.captions.simbia "$APP_DIR/Contents/MacOS/simbia"
+codesign --force "${SIGN_ARGS[@]}" --identifier local.simbia.captions "$APP_DIR" \
+  || codesign --force --sign - --identifier local.simbia.captions "$APP_DIR"
 # Register the document type with Launch Services so Finder and `open` route .simbia here.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DIR" || true
 echo "Created $APP_DIR"

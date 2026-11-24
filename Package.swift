@@ -15,5 +15,7 @@ let package = Package(
         .executableTarget(name: "SimbiaCaptions", dependencies: ["SimbiaCore"]),
         .executableTarget(name: "simbia", dependencies: ["SimbiaCore"],
                           swiftSettings: [.swiftLanguageMode(.v5)]),
+        // `swift test`: the renderer's own checks (captions, motion blur across cuts, overlay videos, memory)
+        .testTarget(name: "SimbiaCoreTests", dependencies: ["SimbiaCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )

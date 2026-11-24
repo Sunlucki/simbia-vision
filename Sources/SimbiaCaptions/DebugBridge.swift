@@ -177,6 +177,8 @@ import SimbiaCore
         case "drag":
             guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4) else { return "drag x1 y1 x2 y2" }
             return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
+        case "drawn":                          // frames the compositor has drawn so far (two calls a few seconds apart: the preview's fps)
+            return "drawn \(SimbiaCompositor.framesDrawn) at \(String(format: "%.3f", ProcessInfo.processInfo.systemUptime))"
         case "moveall":                        // the «Все» button of the window a dragged caption brings up
             guard job.moveAllOffer != nil else { return "no offer" }
             job.moveAllCaptions(); return "moved all"
