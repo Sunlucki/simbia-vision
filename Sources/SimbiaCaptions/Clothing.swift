@@ -1,38 +1,91 @@
 import AppKit
+import SceneKit
 import SimbiaCore
 
-/// Clothes for the low-poly people, painted on the figure's own picture: the triangles of the body that an outfit covers
-/// (found by the bone each corner follows — torso, upper arm, thigh…) are filled with the cloth's colour where they lie on
-/// the picture. Close-fitting by nature, but a top, trousers, a dress and shoes read as what they are.
+/// Clothes for the low-poly people, painted on the figure's own picture: the triangles of the body that a piece covers
+/// (found by the bone each corner follows — torso, arm, leg — and where the corner is on the model at rest) are filled
+/// with the cloth's colour where they lie on the picture. Each piece is cut by its measures (`BlockingScene.Wear`): how
+/// long the sleeve, how deep the neck, where the hem. Close-fitting by nature; a skirt alone is a shape of its own.
 @MainActor
 enum Clothing {
     private static var made: [String: NSImage] = [:]
 
-    private enum Part { case top, bottom, shoes }
+    private enum Limb { case arm, leg, head, body }
 
-    /// How far inside a piece of clothing a corner of the body is: positive under the cloth, negative outside, zero on its
-    /// edge — so an edge (a hem, a cuff, a waist, a collar) is a straight line at one height, not the zigzag of the mesh's
-    /// triangles. `x`, `y`: where the corner is on the model at rest, as shares of the model's height (the same lines
-    /// hold for both models); the bone tells an arm from the body from a leg.
-    private static func depth(_ kind: Part, _ bone: String, x: Float, y: Float, outfit: BlockingScene.Outfit, collar: Float, skirt: Bool) -> Float {
+    private static func limb(_ bone: String) -> Limb {
         let b = bone.lowercased()
-        let arm = b.hasPrefix("upperarm") || b.hasPrefix("lowerarm") || b.hasPrefix("hand") || b.contains("index") || b.contains("middle")
-            || b.contains("pinky") || b.contains("ring") || b.contains("thumb")
-        let leg = b.hasPrefix("thigh") || b.hasPrefix("calf") || b.hasPrefix("foot") || b.hasPrefix("ball")
-        let waist: Float = 0.60
-        switch kind {
-        case .top:
-            if arm { return (outfit == .shirt ? 0.362 : 0.165) - abs(x) }                 // to the wrist, or half way down the upper arm
-            // a dress: under its skirt only the hips are painted; without the skirt (seated) the cloth lies on the thighs
-            if outfit == .dress { return leg ? y - (skirt ? 0.50 : 0.345) : collar - y }
-            return leg ? -1 : min(y - waist, collar - y)
-        case .bottom:
-            if arm || outfit == .dress { return -1 }
-            if leg { return y - (outfit == .shorts ? 0.40 : 0.048) }
-            return waist - y
-        case .shoes:
-            return leg ? 0.052 - y : -1
+        if b.hasPrefix("upperarm") || b.hasPrefix("lowerarm") || b.hasPrefix("hand") || b.contains("index") || b.contains("middle")
+            || b.contains("pinky") || b.contains("ring") || b.contains("thumb") { return .arm }
+        if b.hasPrefix("thigh") || b.hasPrefix("calf") || b.hasPrefix("foot") || b.hasPrefix("ball") { return .leg }
+        return b.hasPrefix("head") ? .head : .body
+    }
+
+    /// How far inside a piece a corner of the body is: positive under the cloth, negative outside, zero on its edge — so
+    /// an edge (a hem, a cuff, a waist, a neckline) is a clean line, not the zigzag of the mesh's triangles. `x`, `y`,
+    /// `z`: where the corner is on the model at rest, as shares of its height (x to the side, y up, z to the front).
+    private typealias Depth = (Limb, Float, Float, Float) -> Float
+
+    /// The pieces from the skin out, each with its colour. `collar`: the height of the base of the neck. `cone`: a skirt
+    /// hangs as its own shape (someone upright), so only the hips are painted under it.
+    private static func pieces(_ wear: BlockingScene.Wear, collar: Float, cone: Bool) -> [(NSColor, Depth)] {
+        var out: [(NSColor, Depth)] = []
+        // the front of the body is all that lies before this (the neck stands a little behind the chest)
+        let front: Float = -0.025
+        func shoes(_ s: BlockingScene.Wear.Shoes) -> (NSColor, Depth) {
+            let top = Float(wear.shoeTop)
+            return (BlockingController.colour(s.color), { limb, _, y, _ in limb == .leg ? top - y : -1 })
         }
+        if let s = wear.shoes, s.height <= 0.3 { out.append(shoes(s)) }
+        if let b = wear.bottom {
+            let waist = Float(wear.waist), hem = Float(wear.hem)
+            let low = b.skirt && cone ? max(hem, Float(BlockingScene.Wear.Body.fork) + 0.03) : hem
+            let skirt = b.skirt
+            out.append((BlockingController.colour(b.color), { limb, _, y, _ in
+                switch limb {
+                case .arm, .head: return -1
+                case .leg: return min(y - low, waist - y)
+                case .body: return skirt ? min(y - low, waist - y) : waist - y
+                }
+            }))
+        }
+        if let s = wear.shoes, s.height > 0.3 { out.append(shoes(s)) }            // boots go over the trousers
+        if let t = wear.top {
+            let edge = Float(wear.topEdge), reach = BlockingScene.Wear.reach(sleeve: t.sleeve).map(Float.init)
+            let high = t.neck < 0.25 ? Float((0.25 - t.neck) / 0.25 * 0.03) : 0
+            let plunge = t.neck > 0.25 ? Float((t.neck - 0.25) / 0.75 * 0.10) : 0
+            let half = 0.03 + plunge * 0.45, vee = t.vee
+            out.append((BlockingController.colour(t.color), { limb, x, y, z in
+                switch limb {
+                case .arm: return reach.map { $0 - abs(x) } ?? -1
+                case .head: return -1
+                case .leg, .body:
+                    var neck = collar + high
+                    if plunge > 0, z > front {
+                        let k = max(0, 1 - abs(x) / half)
+                        neck -= plunge * (vee ? k : (k * (2 - k)).squareRoot())
+                    }
+                    return min(y - edge, neck - y)
+                }
+            }))
+        }
+        if let l = wear.layer {
+            let edge = Float(wear.layerEdge), reach = BlockingScene.Wear.reach(sleeve: l.sleeve).map(Float.init), open = Float(l.open)
+            out.append((BlockingController.colour(l.color), { limb, x, y, z in
+                switch limb {
+                case .arm: return reach.map { $0 - abs(x) } ?? -1
+                case .head: return -1
+                case .leg, .body:
+                    var d = min(y - edge, collar + 0.008 - y)
+                    if open > 0, z > front {
+                        // open in front: a narrow gap at the hem that widens to the neck, like lapels
+                        let up = min(1, max(0, (y - edge) / max(0.01, collar - edge)))
+                        d = min(d, abs(x) - open * (0.012 + 0.062 * up))
+                    }
+                    return d
+                }
+            }))
+        }
+        return out
     }
 
     /// The part of a triangle (on the picture) where `depth` is not negative: the triangle cut along the cloth's edge.
@@ -49,10 +102,9 @@ enum Clothing {
         return out
     }
 
-    /// The body's picture with the outfit on it. `base`: the skin's picture, or nil for a plain mannequin. `height`: the
+    /// The body's picture with the clothes on it. `base`: the skin's picture, or nil for a plain mannequin. `height`: the
     /// model's own height, metres. Kept per look.
-    static func picture(key: String, base: NSImage?, surface: GLTF.Surface, height: Float, outfit: BlockingScene.Outfit, top: NSColor, bottom: NSColor,
-                        collar: Float, skirt: Bool) -> NSImage? {
+    static func picture(key: String, base: NSImage?, surface: GLTF.Surface, height: Float, wear: BlockingScene.Wear, collar: Float, cone: Bool) -> NSImage? {
         if let known = made[key] { return known }
         let side = 1024
         guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -63,14 +115,13 @@ enum Clothing {
         } else {
             ctx.setFillColor(NSColor(white: 0.78, alpha: 1).cgColor); ctx.fill(whole)
         }
-        let shoes = outfit == .shorts ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.13, alpha: 1)
-        // each kind of cloth in one go: the parts of the body's triangles it covers, on the picture (u right, v down), filled
-        // and edged so no skin shows between them
-        for (kind, colour) in [(Part.shoes, shoes), (.bottom, bottom), (.top, top)] {
-            let count = surface.positions.count / 3
+        let count = surface.positions.count / 3
+        let limbs = (0..<count).map { limb(surface.bones[$0]) }
+        // each piece in one go: the parts of the body's triangles it covers, on the picture (u right, v down), filled and
+        // edged so no skin shows between them
+        for (colour, depth) in pieces(wear, collar: collar, cone: cone) {
             let depths: [Float] = (0..<count).map { v in
-                depth(kind, surface.bones[v], x: surface.positions[v * 3] / height, y: surface.positions[v * 3 + 1] / height, outfit: outfit,
-                      collar: collar, skirt: skirt)
+                depth(limbs[v], surface.positions[v * 3] / height, surface.positions[v * 3 + 1] / height, surface.positions[v * 3 + 2] / height)
             }
             let path = CGMutablePath()
             for t in stride(from: 0, to: surface.indices.count - 2, by: 3) {
@@ -91,5 +142,39 @@ enum Clothing {
         if made.count > 60 { made.removeAll() }
         made[key] = image
         return image
+    }
+
+    /// A skirt as a shape of its own, for someone upright: round the waist, out over the hips, then down to the hem as
+    /// wide as its flare. In the model's metres (`tall`: the model's height), the waist's middle line at x = z = 0.
+    static func skirt(_ wear: BlockingScene.Wear, tall: Double) -> SCNGeometry? {
+        guard let bottom = wear.bottom, bottom.skirt else { return nil }
+        let hips = BlockingScene.Wear.Body.hips, hem = min(wear.hem, hips - 0.02)
+        let wide = 0.108 + bottom.flare * 0.28 * (hips - hem) + 0.004
+        let profile: [(y: Double, r: Double)] = [(wear.waist, 0.085), ((wear.waist + hips) / 2, 0.101), (hips, 0.108), (hem, wide)]
+        let around = 28
+        var points: [SCNVector3] = [], normals: [SCNVector3] = [], indices: [Int32] = []
+        for (row, p) in profile.enumerated() {
+            // the cloth's slope here, for the light
+            let a = profile[max(0, row - 1)], b = profile[min(profile.count - 1, row + 1)]
+            let slope = (b.r - a.r) / max(0.001, a.y - b.y)
+            for k in 0...around {
+                let angle = Double(k) / Double(around) * 2 * .pi
+                points.append(SCNVector3(cos(angle) * p.r * tall, p.y * tall, sin(angle) * p.r * tall))
+                let n = simd_normalize(simd_double3(cos(angle), slope, sin(angle)))
+                normals.append(SCNVector3(n.x, n.y, n.z))
+            }
+        }
+        for row in 0..<(profile.count - 1) {
+            for k in 0..<around {
+                let a = Int32(row * (around + 1) + k), b = a + Int32(around + 1)
+                indices += [a, a + 1, b, a + 1, b + 1, b]
+            }
+        }
+        let shape = SCNGeometry(sources: [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals)],
+                                elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+        let cloth = SCNMaterial()
+        cloth.diffuse.contents = BlockingController.colour(bottom.color); cloth.lightingModel = .lambert; cloth.isDoubleSided = true
+        shape.materials = [cloth]
+        return shape
     }
 }

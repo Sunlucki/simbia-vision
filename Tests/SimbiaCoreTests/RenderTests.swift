@@ -201,4 +201,22 @@ final class RenderTests: XCTestCase {
         }
         XCTAssertNil(kept, "the context and its overlay videos' instructions must not keep each other alive")
     }
+
+    /// Clothes by measures: a brief's words as numbers, read from a partial file, and the first files' outfits still dressed.
+    func testWearByMeasures() throws {
+        let wear = try JSONDecoder().decode(BlockingScene.Wear.self, from: Data(#"{"top":{"sleeve":0.75,"neck":2},"bottom":{"skirt":true}}"#.utf8))
+        XCTAssertEqual(wear.top?.neck, 1)                                   // kept within 0…1
+        XCTAssertEqual(wear.bottom?.length, 0.32)                           // a skirt left unmeasured comes to the knee
+        XCTAssertNil(wear.shoes)
+        XCTAssertEqual(BlockingScene.Wear.reach(sleeve: 1) ?? 0, 0.362, accuracy: 0.001)
+        XCTAssertNil(BlockingScene.Wear.reach(sleeve: 0))
+        XCTAssertLessThan(BlockingScene.Wear(bottom: .init(length: 1)).hem, 0.06)
+        var old = BlockingScene.Object(id: "o", kind: .person, name: "A")
+        XCTAssertNil(old.clothes)
+        old.outfit = .dress; old.top = "#112233"
+        XCTAssertEqual(old.clothes?.bottom?.skirt, true)
+        XCTAssertEqual(old.clothes?.bottom?.color, "#112233")
+        old.wear = BlockingScene.Wear()
+        XCTAssertNil(old.clothes)                                           // undressed on purpose
+    }
 }

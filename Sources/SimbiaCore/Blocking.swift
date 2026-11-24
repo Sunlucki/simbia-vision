@@ -34,7 +34,9 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         public var hair: String?
         /// A person's pose (`Pose`), nil = standing.
         public var pose: Pose?
-        /// What they wear (`Outfit`), nil = nothing over the model's own underwear; and its colours, "#RRGGBB".
+        /// What they wear, piece by piece (`Wear`); nil = see `outfit`.
+        public var wear: Wear?
+        /// The first files' clothes: one of four outfits and its colours, "#RRGGBB" — read through `clothes`.
         public var outfit: Outfit?
         public var top: String?
         public var bottom: String?
@@ -53,7 +55,7 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         case stand, sit, walk, crossed, toFace, holdOut, phone, lie
     }
 
-    /// What a person wears — painted on the figure, so it fits close.
+    /// The first files' outfits (now `Wear`, by measures).
     public enum Outfit: String, Codable, Sendable, CaseIterable {
         /// A short-sleeved top and trousers.
         case tee
@@ -275,9 +277,7 @@ public struct BlockingScene: Codable, Equatable, Sendable {
             o.model = model ?? "female"; o.skin = "light"; o.hair = o.model == "male" ? "Hair_SimpleParted" : "Hair_Long"
             o.h = o.model == "male" ? 1.80 : 1.68; o.w = 0.5; o.d = 0.3
             // dressed from the start
-            o.outfit = o.model == "male" ? .tee : .shirt
-            o.top = o.model == "male" ? "#3F5F7F" : "#E9E2D7"
-            o.bottom = o.model == "male" ? "#2B2D33" : "#2F3B52"
+            o.wear = Wear.presets.first { $0.id == (o.model == "male" ? "tee" : "shirt") }?.wear
             o.color = palette[scene.people.count % palette.count]
         }
         return o

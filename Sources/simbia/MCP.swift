@@ -110,6 +110,15 @@ enum MCPServer {
                                 "replace": ["type": "boolean"], "workspace": workspaceArg], required: ["ad", "stage", "items"])],
         ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned.",
          "inputSchema": schema(["ad": ["type": "string"], "stage": ["type": "string", "description": "only this stage"], "workspace": workspaceArg], required: ["ad"])],
+        ["name": "blocking_dress", "description": "Dresses a person of an ad's 3D stage exactly as the brief says, piece by piece, by measures from 0 to 1 (the app shows it at once). Without `wear`: lists the scenes, their people and what each wears now. A piece left out of `wear` is not worn; `wear: {}` undresses. Clothes are painted on a low-poly figure (close-fitting), a skirt is a shape of its own.",
+         "inputSchema": schema(["ad": ["type": "string"], "person": ["type": "string", "description": "the person's name or id"],
+                                "scene": ["type": "string", "description": "the scene's name or id; default: every scene the person is in"],
+                                "wear": ["type": "object", "properties": [
+                                    "top": ["type": "object", "description": "color \"#RRGGBB\"; sleeve 0 none · 0.25 short · 0.5 elbow · 0.75 three-quarter · 1 wrist; neck 0 turtleneck · 0.25 round · 1 deep; vee true = V neck, false = scoop; length 0 under the bust · 0.4 waist · 1 over the hips"],
+                                    "bottom": ["type": "object", "description": "color; skirt true/false; length — trousers: 0 briefs · 0.17 shorts · 0.45 knee · 0.75 capri · 1 ankle; skirt: 0 mini · 0.32 knee · 0.6 midi · 1 floor; rise 0 low · 0.5 waist · 1 high; flare (skirt) 0 straight · 1 full. A dress = a top and a skirt of one colour."],
+                                    "layer": ["type": "object", "description": "worn open over the top (cardigan, jacket, robe): color; sleeve as the top's; length 0 waist · 0.5 hips · 1 mid-thigh; open 0 closed · 1 wide open"],
+                                    "shoes": ["type": "object", "description": "color; height 0 low shoe · 0.4 ankle boot · 1 to the knee. Left out = barefoot."]]],
+                                "workspace": workspaceArg], required: ["ad"])],
         ["name": "suggest_footage", "description": "The footage index's best moments for what is said over a shot (needs the workspace's footage index).",
          "inputSchema": schema(["project": projectArg, "shot": ["type": "integer", "description": "the shot's place in time order, from 0"], "workspace": workspaceArg], required: ["project", "shot"])],
         ["name": "words", "description": "What the Mac hears in a video or sound file, word by word with times.",
@@ -278,6 +287,36 @@ enum MCPServer {
             }
             Pipeline.acknowledge(stages, root: w.root, ad: ad)
             return (text(json(["ad": board.ad, "stages": out])), false)
+
+        case "blocking_dress":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty else { return (text("ad is needed"), true) }
+            guard var file = BlockingScene.load(root: w.root, ad: ad) else { return (text("\(Pipeline.slug(ad)) has no 3D scenes yet — the person makes them in the app's 3D tab"), true) }
+            func listing() -> String {
+                json(file.scenes.map { scene in
+                    ["scene": scene.name, "id": scene.id, "people": scene.people.map { p -> [String: Any] in
+                        var row: [String: Any] = ["name": p.name, "id": p.id, "model": p.model ?? "female"]
+                        if let wear = p.clothes, let data = try? JSONEncoder().encode(wear), let object = try? JSONSerialization.jsonObject(with: data) { row["wear"] = object }
+                        return row
+                    }] as [String: Any]
+                })
+            }
+            guard let raw = a["wear"] else { return (text(listing()), false) }
+            guard let who = a["person"] as? String, let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let wear = try? JSONDecoder().decode(BlockingScene.Wear.self, from: data) else { return (text("person and wear {top, bottom, layer, shoes} are needed"), true) }
+            let only = a["scene"] as? String
+            var dressed: [String] = []
+            for i in file.scenes.indices where only == nil || file.scenes[i].id == only || file.scenes[i].name.caseInsensitiveCompare(only ?? "") == .orderedSame {
+                for k in file.scenes[i].objects.indices where file.scenes[i].objects[k].kind == .person
+                    && (file.scenes[i].objects[k].id == who || file.scenes[i].objects[k].name.caseInsensitiveCompare(who) == .orderedSame) {
+                    file.scenes[i].objects[k].wear = wear
+                    file.scenes[i].objects[k].outfit = nil
+                    dressed.append("\(file.scenes[i].name) · \(file.scenes[i].objects[k].name)")
+                }
+            }
+            guard !dressed.isEmpty else { return (text("no person «\(who)» there. The people:\n" + listing()), true) }
+            do { try file.save(root: w.root, ad: ad) } catch { return (text(error.localizedDescription), true) }
+            return (text("dressed: " + dressed.joined(separator: ", ")), false)
 
         case "suggest_footage":
             guard let url = projectURL() else { return noProject }

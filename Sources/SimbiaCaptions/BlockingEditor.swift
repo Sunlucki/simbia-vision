@@ -40,6 +40,8 @@ final class BlockingController: ObservableObject {
     private var root: URL?
     private var ad: String?
     private var saving: Task<Void, Never>?
+    /// The scenes' file as last read or written here.
+    private var stamp: Date?
     private var picturing: Task<Void, Never>?
     private var player: Task<Void, Never>?
     private let ring = SCNNode()
@@ -150,6 +152,7 @@ final class BlockingController: ObservableObject {
         file = BlockingScene.load(root: root, ad: ad) ?? BlockingScene.starter(scene: scene + "1", shot: shot + " 1", female: female, male: male)
         sceneID = file.scenes.first?.id; shotID = file.scenes.first?.shots.first?.id
         picked = nil; time = 0; thumbs = [:]
+        stamp = onDisk
         fitPlan()
         rebuild()
     }
@@ -161,7 +164,27 @@ final class BlockingController: ObservableObject {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self, let root = self.root, let ad = self.ad else { return }
             try? self.file.save(root: root, ad: ad)
+            self.stamp = self.onDisk
+            self.saving = nil
         }
+    }
+
+    /// When the scenes' file was last written.
+    private var onDisk: Date? {
+        guard let root, let ad else { return nil }
+        return (try? BlockingScene.folder(root: root, ad: ad).appending(path: "scene.json").resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// Looked at twice a second: a session changed the scenes' file (dressed someone, say) — it is read anew, what is
+    /// picked stays picked. Not while a change of the person's own waits to be written.
+    func checkFile() {
+        guard saving == nil, let root, let ad, let now = onDisk, now != stamp else { return }
+        stamp = now
+        guard let loaded = BlockingScene.load(root: root, ad: ad), loaded != file else { return }
+        file = loaded
+        if !file.scenes.contains(where: { $0.id == sceneID }) { sceneID = file.scenes.first?.id; shotID = nil; picked = nil }
+        if scene?.shots.contains(where: { $0.id == shotID }) != true { shotID = scene?.shots.first?.id }
+        rebuild()
     }
 
     // MARK: Scenes and shots
@@ -476,7 +499,7 @@ final class BlockingController: ObservableObject {
         let live = Set(scene.objects.map(\.id))
         for (id, node) in nodes where !live.contains(id) { node.removeFromParentNode(); nodes[id] = nil; built[id] = nil }
         for o in scene.objects {
-            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.pose?.rawValue ?? "")|\(o.outfit?.rawValue ?? "")|\(o.top ?? "")|\(o.bottom ?? "")"
+            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.pose?.rawValue ?? "")|\(o.clothes?.hashValue ?? 0)"
             if built[o.id] != look {
                 nodes[o.id]?.removeFromParentNode()
                 let node = Self.make(o)
@@ -609,6 +632,12 @@ final class BlockingController: ObservableObject {
         return NSColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
     }
 
+    /// A colour as "#RRGGBB".
+    static func hex(_ colour: Color) -> String {
+        let c = NSColor(colour).usingColorSpace(.sRGB) ?? .white
+        return String(format: "#%02X%02X%02X", Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+
     private static func floor(_ side: Double) -> SCNNode {
         let node = SCNNode(); node.name = "floor"
         let plane = SCNPlane(width: side, height: side)
@@ -667,7 +696,7 @@ final class BlockingController: ObservableObject {
             node.addChildNode(solidNode(SCNSphere(radius: o.w / 2), y: o.w / 2))
         case .person, .camera:
             if let (body, drop) = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "", pose: o.pose ?? .stand,
-                                         outfit: o.outfit ?? .none, top: colour(o.top ?? "#E9E2D7"), bottom: colour(o.bottom ?? "#2F3B52")) {
+                                         wear: o.clothes) {
                 // the models' own heights, soles on the floor (their boxes would count the hair in, and a tall hairstyle
                 // would shrink the person)
                 let tall = o.model == "male" ? 1.81 : 1.77
@@ -709,8 +738,7 @@ final class BlockingController: ObservableObject {
 
     /// A low-poly person (Quaternius, CC0) from the app's resources, with a skin and a hairstyle, standing at ease (the
     /// model's own pose holds its arms straight out). "mannequin": one plain colour instead of the skin's picture.
-    private static func person(model: String, skin: String, hair: String, pose: BlockingScene.Pose,
-                               outfit: BlockingScene.Outfit, top: NSColor, bottom: NSColor) -> (SCNNode, Double)? {
+    private static func person(model: String, skin: String, hair: String, pose: BlockingScene.Pose, wear: BlockingScene.Wear?) -> (SCNNode, Double)? {
         guard let folder = Bundle.main.resourceURL?.appending(path: "Models/people") else { return nil }
         let male = model == "male"
         let file = folder.appending(path: male ? "Superhero_Male_FullBody.gltf" : "Superhero_Female_FullBody.gltf")
@@ -723,14 +751,15 @@ final class BlockingController: ObservableObject {
         body.enumerateHierarchy { n, _ in
             if n.geometry?.firstMaterial?.name?.contains("Hair") == true, n.name?.contains("Eyebrow") != true { n.geometry = nil; n.skinner = nil }
         }
-        // a dress's skirt hangs only on someone upright: seated or lying, the cloth is on the thighs instead
-        let skirted = outfit == .dress && pose != .sit && pose != .lie
-        // the outfit is painted on the body's picture (a mannequin's body is one plain colour under it)
-        let dressed: NSImage? = outfit == .none ? nil : surface.flatMap { s in
-            Clothing.picture(key: "\(model)|\(skin)|\(outfit.rawValue)|\(top.description)|\(bottom.description)|\(skirted)",
-                             base: skin == "mannequin" ? nil : NSImage(contentsOf: folder.appending(path: skinFile)),
-                             surface: s, height: male ? 1.81 : 1.77, outfit: outfit, top: top, bottom: bottom,
-                             collar: male ? 0.858 : 0.838, skirt: skirted)
+        // a skirt hangs as its own shape only on someone upright: seated or lying, the cloth is on the thighs instead
+        let skirted = wear?.bottom?.skirt == true && pose != .sit && pose != .lie
+        // the clothes are painted on the body's picture (a mannequin's body is one plain colour under them)
+        let dressed: NSImage? = wear.flatMap { wear in
+            surface.flatMap { s in
+                Clothing.picture(key: "\(model)|\(skin)|\(wear.hashValue)|\(skirted)",
+                                 base: skin == "mannequin" ? nil : NSImage(contentsOf: folder.appending(path: skinFile)),
+                                 surface: s, height: male ? 1.81 : 1.77, wear: wear, collar: male ? 0.858 : 0.838, cone: skirted)
+            }
         }
         if skin == "mannequin" || dressed != nil {
             body.enumerateHierarchy { n, _ in
@@ -763,15 +792,11 @@ final class BlockingController: ObservableObject {
                 body.addChildNode(fitted)
             }
         }
-        // a dress has a skirt of its own: a bell from the waist to the knee, on the hips' bone
-        if skirted, let hips = body.childNode(withName: "pelvis", recursively: true) {
-            let tall: CGFloat = male ? 1.81 : 1.77
-            let waistY = 0.605 * tall, hemY = 0.33 * tall
-            let bell = SCNCone(topRadius: 0.155 * tall / 1.77, bottomRadius: 0.27 * tall / 1.77, height: waistY - hemY)
-            bell.firstMaterial?.diffuse.contents = top; bell.firstMaterial?.lightingModel = .lambert; bell.firstMaterial?.isDoubleSided = true
-            let skirt = SCNNode(geometry: bell)
-            // (matrices go right to left: flattened front to back, set at its height, then into the bone)
-            let placed = SCNMatrix4Mult(SCNMatrix4MakeScale(1, 1, 0.72), SCNMatrix4MakeTranslation(0, (waistY + hemY) / 2, -0.01))
+        // a skirt is a shape of its own, on the hips' bone
+        if skirted, let wear, let hips = body.childNode(withName: "pelvis", recursively: true), let shape = Clothing.skirt(wear, tall: male ? 1.81 : 1.77) {
+            let skirt = SCNNode(geometry: shape)
+            // (matrices go right to left: flattened front to back, set a little back, then into the bone)
+            let placed = SCNMatrix4Mult(SCNMatrix4MakeScale(1, 1, 0.72), SCNMatrix4MakeTranslation(0, 0, -0.01))
             skirt.transform = SCNMatrix4Mult(placed, SCNMatrix4Invert(hips.worldTransform))
             hips.addChildNode(skirt)
         }
@@ -1036,6 +1061,8 @@ private struct BlockingCameraView: NSViewRepresentable {
 struct BlockingEditor: View {
     @ObservedObject var job: Job
     @ObservedObject var controller: BlockingController
+    /// The pieces of clothing whose measures are on show.
+    @State private var openPieces: Set<String> = []
 
     var body: some View {
         VStack(spacing: 10) {
@@ -1281,13 +1308,7 @@ struct BlockingEditor: View {
             choice(job.t("Поза", "Pose", "Pose"), BlockingScene.Pose.allCases.map { ($0.rawValue, poseName($0)) }, (o.pose ?? .stand).rawValue) { v in
                 controller.update(o.id) { $0.pose = BlockingScene.Pose(rawValue: v) }
             }
-            choice(job.t("Одежда", "Clothes", "Vêtements"), BlockingScene.Outfit.allCases.map { ($0.rawValue, outfitName($0)) }, (o.outfit ?? .none).rawValue) { v in
-                controller.update(o.id) { $0.outfit = BlockingScene.Outfit(rawValue: v) }
-            }
-            if (o.outfit ?? .none) != .none {
-                cloth(job.t(o.outfit == .dress ? "Платье" : "Верх", o.outfit == .dress ? "Dress" : "Top", o.outfit == .dress ? "Robe" : "Haut"), o.top ?? "#E9E2D7") { v in controller.update(o.id) { $0.top = v } }
-                if o.outfit != .dress { cloth(job.t("Низ", "Bottom", "Bas"), o.bottom ?? "#2F3B52") { v in controller.update(o.id) { $0.bottom = v } } }
-            }
+            clothes(o)
             row(job.t("Рост", "Height", "Taille"), o.h, 1.2...2.1, "%.2f м") { v in controller.update(o.id) { $0.h = (v * 100).rounded() / 100 } }
             choice(job.t("Кто", "Who", "Qui"), [("female", job.t("Женщина", "Woman", "Femme")), ("male", job.t("Мужчина", "Man", "Homme"))], o.model ?? "female") { v in
                 controller.update(o.id) { $0.model = v }
@@ -1312,30 +1333,141 @@ struct BlockingEditor: View {
         }
     }
 
-    private func outfitName(_ outfit: BlockingScene.Outfit) -> String {
-        switch outfit {
-        case .tee: return job.t("Футболка и брюки", "Tee and trousers", "T-shirt et pantalon")
-        case .shirt: return job.t("Длинный рукав и брюки", "Long sleeves and trousers", "Manches longues et pantalon")
-        case .dress: return job.t("Платье", "Dress", "Robe")
-        case .shorts: return job.t("Футболка и шорты", "Tee and shorts", "T-shirt et short")
-        case .none: return job.t("Без одежды", "None", "Aucun")
+    // MARK: Clothes by measures
+
+    /// A person's clothes: ready outfits to start from, then each piece with its own measures.
+    @ViewBuilder private func clothes(_ o: BlockingScene.Object) -> some View {
+        let wear = o.clothes ?? BlockingScene.Wear()
+        let set: ((inout BlockingScene.Wear) -> Void) -> Void = { change in
+            var w = wear
+            change(&w)
+            controller.update(o.id) { $0.wear = w; $0.outfit = nil }
+        }
+        let current = BlockingScene.Wear.presets.first { $0.wear == wear }?.id ?? (wear.isEmpty ? "none" : "")
+        choice(job.t("Одежда", "Clothes", "Vêtements"), BlockingScene.Wear.presets.map { ($0.id, presetName($0.id)) } + [("none", job.t("Без одежды", "None", "Aucun"))], current) { id in
+            let preset = BlockingScene.Wear.presets.first { $0.id == id }?.wear ?? BlockingScene.Wear()
+            controller.update(o.id) { $0.wear = preset; $0.outfit = nil }
+        }
+        piece("top", job.t("Верх", "Top", "Haut"), wear.top != nil) { on in set { $0.top = on ? BlockingScene.Wear.Top() : nil } } content: {
+            if let t = wear.top {
+                cloth(t.color) { v in set { $0.top?.color = v } }
+                measure(job.t("Рукав", "Sleeve", "Manche"), t.sleeve, sleeveName(t.sleeve)) { v in set { $0.top?.sleeve = v } }
+                measure(job.t("Вырез", "Neck", "Col"), t.neck, t.neck < 0.12 ? job.t("под горло", "high", "montant") : t.neck < 0.38 ? job.t("круглый", "round", "rond")
+                        : t.neck < 0.7 ? job.t("открытый", "open", "ouvert") : job.t("глубокий", "deep", "profond")) { v in set { $0.top?.neck = v } }
+                if t.neck > 0.3 {
+                    choice("", [("0", job.t("Округлый", "Scoop", "Arrondi")), ("1", job.t("V-образный", "V neck", "En V"))], t.vee ? "1" : "0") { v in set { $0.top?.vee = v == "1" } }
+                }
+                measure(job.t("Длина", "Length", "Longueur"), t.length, t.length < 0.25 ? job.t("короткий", "cropped", "court") : t.length < 0.6 ? job.t("до талии", "to the waist", "à la taille")
+                        : job.t("на бёдра", "over the hips", "sur les hanches")) { v in set { $0.top?.length = v } }
+            }
+        }
+        piece("bottom", job.t("Низ", "Bottom", "Bas"), wear.bottom != nil) { on in set { $0.bottom = on ? BlockingScene.Wear.Bottom() : nil } } content: {
+            if let b = wear.bottom {
+                choice("", [("0", job.t("Брюки", "Trousers", "Pantalon")), ("1", job.t("Юбка", "Skirt", "Jupe"))], b.skirt ? "1" : "0") { v in
+                    set { $0.bottom?.skirt = v == "1"; $0.bottom?.length = v == "1" ? 0.32 : 1 }
+                }
+                cloth(b.color) { v in set { $0.bottom?.color = v } }
+                measure(job.t("Длина", "Length", "Longueur"), b.length, b.skirt
+                        ? (b.length < 0.2 ? job.t("мини", "mini", "mini") : b.length < 0.42 ? job.t("до колена", "to the knee", "au genou") : b.length < 0.8 ? job.t("миди", "midi", "midi") : job.t("в пол", "to the floor", "longue"))
+                        : (b.length < 0.08 ? job.t("трусы", "briefs", "slip") : b.length < 0.32 ? job.t("шорты", "shorts", "short") : b.length < 0.6 ? job.t("до колена", "to the knee", "au genou")
+                           : b.length < 0.9 ? job.t("капри", "capri", "corsaire") : job.t("до щиколотки", "to the ankle", "à la cheville"))) { v in set { $0.bottom?.length = v } }
+                measure(job.t("Посадка", "Rise", "Taille"), b.rise, b.rise < 0.3 ? job.t("низкая", "low", "basse") : b.rise < 0.7 ? job.t("на талии", "at the waist", "à la taille")
+                        : job.t("высокая", "high", "haute")) { v in set { $0.bottom?.rise = v } }
+                if b.skirt {
+                    measure(job.t("Ширина", "Width", "Ampleur"), b.flare, b.flare < 0.25 ? job.t("прямая", "straight", "droite") : b.flare < 0.7 ? job.t("трапеция", "A-line", "trapèze")
+                            : job.t("пышная", "full", "ample")) { v in set { $0.bottom?.flare = v } }
+                }
+            }
+        }
+        piece("layer", job.t("Накидка", "Layer", "Par-dessus"), wear.layer != nil) { on in set { $0.layer = on ? BlockingScene.Wear.Layer() : nil } } content: {
+            if let l = wear.layer {
+                cloth(l.color) { v in set { $0.layer?.color = v } }
+                measure(job.t("Рукав", "Sleeve", "Manche"), l.sleeve, sleeveName(l.sleeve)) { v in set { $0.layer?.sleeve = v } }
+                measure(job.t("Длина", "Length", "Longueur"), l.length, l.length < 0.25 ? job.t("до талии", "to the waist", "à la taille") : l.length < 0.7 ? job.t("на бёдра", "over the hips", "sur les hanches")
+                        : job.t("до середины бедра", "mid-thigh", "mi-cuisse")) { v in set { $0.layer?.length = v } }
+                measure(job.t("Распах", "Open", "Ouverture"), l.open, l.open < 0.05 ? job.t("застёгнута", "closed", "fermé") : l.open < 0.6 ? job.t("приоткрыта", "a little", "entrouvert")
+                        : job.t("нараспашку", "wide", "grand ouvert")) { v in set { $0.layer?.open = v } }
+            }
+        }
+        piece("shoes", job.t("Обувь", "Shoes", "Chaussures"), wear.shoes != nil) { on in set { $0.shoes = on ? BlockingScene.Wear.Shoes() : nil } } content: {
+            if let sh = wear.shoes {
+                cloth(sh.color) { v in set { $0.shoes?.color = v } }
+                measure(job.t("Высота", "Height", "Hauteur"), sh.height, sh.height < 0.15 ? job.t("туфли", "shoes", "chaussures") : sh.height < 0.6 ? job.t("ботинки", "ankle boots", "bottines")
+                        : job.t("сапоги", "boots", "bottes")) { v in set { $0.shoes?.height = v } }
+            }
         }
     }
 
-    /// A row of cloth colours.
-    private func cloth(_ title: String, _ value: String, set: @escaping (String) -> Void) -> some View {
-        let colours = ["#FFFFFF", "#E9E2D7", "#1F1F24", "#2F3B52", "#3F5F7F", "#7A8B6F", "#B5533C", "#C9A26B", "#8C5A7A", "#6E6E73"]
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
-            HStack(spacing: 5) {
-                ForEach(colours, id: \.self) { hex in
-                    Button { set(hex) } label: {
-                        Circle().fill(Color(nsColor: BlockingController.colour(hex))).frame(width: 17, height: 17)
-                            .overlay(Circle().stroke(Color.white, lineWidth: value.uppercased() == hex ? 2 : 0.5).opacity(value.uppercased() == hex ? 1 : 0.4))
-                    }
-                    .buttonStyle(.plain)
+    private func sleeveName(_ v: Double) -> String {
+        v < 0.04 ? job.t("без рукавов", "none", "sans") : v < 0.38 ? job.t("короткий", "short", "courte") : v < 0.62 ? job.t("до локтя", "to the elbow", "au coude")
+            : v < 0.9 ? job.t("три четверти", "three-quarter", "trois-quarts") : job.t("длинный", "long", "longue")
+    }
+
+    private func presetName(_ id: String) -> String {
+        switch id {
+        case "tee": return job.t("Футболка", "Tee", "T-shirt")
+        case "shirt": return job.t("Длинный рукав", "Long sleeves", "Manches longues")
+        case "tank": return job.t("Майка", "Tank", "Débardeur")
+        case "sweater": return job.t("Свитер", "Sweater", "Pull")
+        case "blouse": return job.t("Блузка и юбка", "Blouse and skirt", "Chemisier et jupe")
+        case "dress": return job.t("Платье", "Dress", "Robe")
+        case "cardigan": return job.t("Кардиган", "Cardigan", "Gilet")
+        case "jacket": return job.t("Пиджак", "Jacket", "Veste")
+        case "robe": return job.t("Халат", "Robe", "Peignoir")
+        default: return job.t("Шорты", "Shorts", "Short")
+        }
+    }
+
+    /// One piece of clothing: its name, whether it is worn, and (opened) its measures.
+    @ViewBuilder private func piece<Content: View>(_ id: String, _ title: String, _ worn: Bool, wear: @escaping (Bool) -> Void, @ViewBuilder content: () -> Content) -> some View {
+        let open = worn && openPieces.contains(id)
+        HStack(spacing: 6) {
+            Button {
+                if !worn { wear(true); openPieces.insert(id) } else if open { openPieces.remove(id) } else { openPieces.insert(id) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .bold)).frame(width: 10)
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                    Spacer(minLength: 0)
                 }
+                .foregroundStyle(worn ? Theme.text : Theme.muted).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            Toggle("", isOn: Binding(get: { worn }, set: { on in wear(on); if on { openPieces.insert(id) } })).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+        }
+        .padding(.top, 3)
+        if open {
+            VStack(alignment: .leading, spacing: 7) { content() }
+                .padding(.leading, 9).padding(.bottom, 2)
+        }
+    }
+
+    /// A measure from 0 to 1 with its plain name ("три четверти") beside it.
+    private func measure(_ title: String, _ value: Double, _ word: String, set: @escaping (Double) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+                Spacer()
+                Text(word).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.text)
+            }
+            Slider(value: Binding(get: { min(1, max(0, value)) }, set: { set(($0 * 100).rounded() / 100) }), in: 0...1).controlSize(.small).tint(.white)
+        }
+    }
+
+    /// A row of cloth colours and, at its end, any colour at all.
+    private func cloth(_ value: String, set: @escaping (String) -> Void) -> some View {
+        let colours = ["#FFFFFF", "#E9E2D7", "#1F1F24", "#2F3B52", "#3F5F7F", "#7A8B6F", "#B5533C", "#C9A26B"]
+        return HStack(spacing: 5) {
+            ForEach(colours, id: \.self) { hex in
+                Button { set(hex) } label: {
+                    Circle().fill(Color(nsColor: BlockingController.colour(hex))).frame(width: 17, height: 17)
+                        .overlay(Circle().stroke(Color.white, lineWidth: value.uppercased() == hex ? 2 : 0.5).opacity(value.uppercased() == hex ? 1 : 0.4))
+                }
+                .buttonStyle(.plain)
+            }
+            ColorPicker("", selection: Binding(get: { Color(nsColor: BlockingController.colour(value)) }, set: { set(BlockingController.hex($0)) }), supportsOpacity: false)
+                .labelsHidden().frame(width: 26, height: 18)
+                .help(job.t("Любой цвет", "Any colour", "Toute couleur"))
         }
     }
 
@@ -1376,7 +1508,7 @@ struct BlockingEditor: View {
 
     private func choice(_ title: String, _ options: [(String, String)], _ value: String, set: @escaping (String) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+            if !title.isEmpty { Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.muted) }
             FlowRow(spacing: 5) {
                 ForEach(options, id: \.0) { option in
                     let on = option.0 == value
