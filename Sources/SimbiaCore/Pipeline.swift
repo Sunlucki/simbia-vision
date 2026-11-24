@@ -44,6 +44,28 @@ public enum Pipeline {
         /// What was changed in this version, in plain words.
         public var note: String?
         public var hide: Bool?
+        /// Who or what this is, in a line or two (a person of the cast: age, looks, manner).
+        public var about: String?
+        /// What they do in the story.
+        public var role: String?
+        /// Who they are tied to: other items of the stage, and how ("муж", "подруга").
+        public var links: [Link]?
+
+        /// A tie to another item of the same stage.
+        public struct Link: Codable, Equatable, Sendable {
+            public var to: String
+            public var how: String?
+
+            public init(to: String, how: String? = nil) { self.to = to; self.how = how }
+
+            /// `{"to": "cast-ron", "how": "муж"}`, or just the other item's id.
+            public init(from decoder: Decoder) throws {
+                if let id = try? decoder.singleValueContainer().decode(String.self) { to = id; how = nil; return }
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                to = try c.decode(String.self, forKey: .to)
+                how = try c.decodeIfPresent(String.self, forKey: .how)
+            }
+        }
 
         public init(id: String, scene: String? = nil, label: String, kind: String = "image", takes: [Take], pick: String? = nil,
                     version: Int = 1, note: String? = nil, hide: Bool? = nil) {
@@ -62,6 +84,9 @@ public enum Pipeline {
             version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
             note = try c.decodeIfPresent(String.self, forKey: .note)
             hide = try c.decodeIfPresent(Bool.self, forKey: .hide)
+            about = try c.decodeIfPresent(String.self, forKey: .about)
+            role = try c.decodeIfPresent(String.self, forKey: .role)
+            links = try c.decodeIfPresent([Link].self, forKey: .links)
         }
     }
 

@@ -251,6 +251,7 @@ struct PipelineGrid: View {
                 // every stage is looked at take by take: its items (scenes, people, clips…) are the row to switch between, in
                 // the order of the story, and the picked one's takes fill the grid, all at once
                 scenes(items)
+                if let item = job.selectedPipelineItem { about(item, among: items, always: stage == .cast) }
                 if let item = job.selectedPipelineItem {
                     let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
                     ScrollView {
@@ -312,6 +313,7 @@ struct PipelineGrid: View {
                     let on = job.pipelineItem == item.id
                     let mark = job.board?.mark(item)
                     let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
+                    let tie = job.selectedPipelineItem.flatMap { Self.tie(between: $0, and: item) }
                     Button { job.select(item) } label: {
                         HStack(spacing: 6) {
                             PipelineThumb(url: shown.flatMap { job.board?.url($0) }, kind: item.kind)
@@ -321,8 +323,13 @@ struct PipelineGrid: View {
                                     if let scene = item.scene { Text(scene).font(.system(size: 11, weight: .bold)).opacity(0.6) }
                                     Text(item.label).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
                                 }
-                                Text(job.t("дублей: \(item.takes.count)", "\(item.takes.count) take(s)", "\(item.takes.count) prise(s)") + (item.version > 1 ? " · v\(item.version)" : ""))
-                                    .font(.system(size: 10.5)).opacity(0.6)
+                                Text(count(item)).font(.system(size: 10.5)).opacity(0.6)
+                            }
+                            if let tie {
+                                // tied to the one picked
+                                Image(systemName: "link").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                                    .frame(width: 18, height: 18).background(Self.tieTint, in: Circle())
+                                    .help(tie.isEmpty ? job.t("Связан с выбранным", "Tied to the picked one", "Lié à la sélection") : tie)
                             }
                             if let mark {
                                 Image(systemName: mark.mark.icon).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
@@ -340,6 +347,74 @@ struct PipelineGrid: View {
                     .buttonStyle(BouncyButtonStyle())
                 }
             }
+        }
+    }
+
+    /// "дублей: 3 · v2"
+    private func count(_ item: Pipeline.Item) -> String {
+        let takes = job.t("дублей: \(item.takes.count)", "\(item.takes.count) take(s)", "\(item.takes.count) prise(s)")
+        return item.version > 1 ? takes + " · v\(item.version)" : takes
+    }
+
+    /// The colour of a tie between two cards.
+    private static let tieTint = Color(red: 0.36, green: 0.62, blue: 1)
+
+    /// How two items of a stage are tied (either may name the other): the tie's words, "" when none are given, nil when
+    /// they are not tied.
+    static func tie(between a: Pipeline.Item, and b: Pipeline.Item) -> String? {
+        guard a.id != b.id else { return nil }
+        if let link = a.links?.first(where: { $0.to == b.id }) { return link.how ?? "" }
+        if let link = b.links?.first(where: { $0.to == a.id }) { return link.how ?? "" }
+        return nil
+    }
+
+    /// Under the row of cards, about the picked one: who they are, what they do in the story, and who they are tied to
+    /// (those cards carry the tie's mark in the row; a click on a name goes to them). `always`: the cast shows it even
+    /// when the session has written nothing yet.
+    @ViewBuilder private func about(_ item: Pipeline.Item, among items: [Pipeline.Item], always: Bool) -> some View {
+        let text = item.about ?? (always ? item.note : nil)
+        let ties: [(other: Pipeline.Item, how: String)] = items.compactMap { other in Self.tie(between: item, and: other).map { (other, $0) } }
+        if always || text != nil || item.role != nil || !ties.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                line("person.text.rectangle", text ?? job.t("Описания пока нет — сессия добавит его.", "No description yet — a session will add it.", "Pas encore de description."),
+                     dim: text == nil)
+                if let role = item.role, !role.isEmpty {
+                    line("theatermasks", role, dim: false)
+                } else if always {
+                    line("theatermasks", job.t("Роль не указана.", "No role given.", "Rôle non indiqué."), dim: true)
+                }
+                if !ties.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "link").font(.system(size: 12, weight: .semibold)).foregroundStyle(Self.tieTint).frame(width: 18)
+                        FlowChips(spacing: 6) {
+                            ForEach(ties, id: \.other.id) { tie in
+                                Button { job.select(tie.other) } label: {
+                                    HStack(spacing: 5) {
+                                        Text(tie.other.label).font(.system(size: 12, weight: .semibold))
+                                        if !tie.how.isEmpty { Text(tie.how).font(.system(size: 12)).opacity(0.7) }
+                                    }
+                                    .padding(.horizontal, 9).frame(height: 24).foregroundStyle(Theme.text)
+                                    .background(Color.white.opacity(0.1), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                } else if always {
+                    line("link", job.t("Связей с другими персонажами нет.", "Tied to no one.", "Aucun lien."), dim: true)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.rowStroke, lineWidth: 1))
+        }
+    }
+
+    private func line(_ icon: String, _ text: String, dim: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted).frame(width: 18)
+            Text(text).font(.system(size: 12.5)).foregroundStyle(dim ? Theme.muted : Theme.text).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -796,5 +871,31 @@ private struct PipelinePlayerView: NSViewRepresentable {
             playerLayer.videoGravity = .resizeAspect
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+}
+
+/// Chips one after another, wrapping to the next line when the row is full.
+private struct FlowChips: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        place(subviews, in: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, at) in zip(subviews, place(subviews, in: bounds.width).points) {
+            view.place(at: CGPoint(x: bounds.minX + at.x, y: bounds.minY + at.y), proposal: .unspecified)
+        }
+    }
+
+    private func place(_ subviews: Subviews, in width: CGFloat) -> (size: CGSize, points: [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0, points: [CGPoint] = []
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            points.append(CGPoint(x: x, y: y))
+            x += size.width + spacing; row = max(row, size.height); widest = max(widest, x - spacing)
+        }
+        return (CGSize(width: widest, height: y + row), points)
     }
 }
