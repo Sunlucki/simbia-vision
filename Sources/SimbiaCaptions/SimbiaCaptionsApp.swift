@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
     var body: some Scene {
         // A single window: with a WindowGroup, every double-click on a project while the app was open
         // added one more window showing the same editor.
-        Window("Simbia Captions", id: "editor") {
+        Window("Simbia Vision", id: "editor") {
             EditorView(job: job).frame(minWidth: 1180, minHeight: 780)
                 .sheet(isPresented: $job.newWorkspaceOpen) { NewWorkspaceSheet(job: job, open: $job.newWorkspaceOpen) }
                 .onAppear { job.restoreWorkspace() }

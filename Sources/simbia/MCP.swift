@@ -44,7 +44,7 @@ enum MCPServer {
     }
 
     static let instructions = """
-    Simbia Captions edits vertical video ads; a workspace is a folder with simbia-workspace.json, its projects \
+    Simbia Vision (formerly Simbia Captions) takes vertical video ads from the moodboard to the final edit; a workspace is a folder with simbia-workspace.json, its projects \
     (.simbia JSON files) and its libraries. Start with workspace_info and list_projects, and read the workspace's \
     CLAUDE.md: it holds the house rules and what to report after each task. The person may have the app open on \
     the same file: it reloads your saves live, and a save is refused when the file changed since you read it. \

@@ -30,7 +30,8 @@ public enum FontLibrary {
         if let resources = Bundle.main.resourceURL { candidates.append(resources.appending(path: "Fonts")) }
         // the executable's real place — argv[0] is only "simbia" when it is run from the PATH
         let exe = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath().deletingLastPathComponent()
-        candidates.append(exe.appending(path: "../Simbia Captions.app/Contents/Resources/Fonts"))
+        candidates.append(exe.appending(path: "../Simbia Vision.app/Contents/Resources/Fonts"))
+        candidates.append(exe.appending(path: "../Simbia Captions.app/Contents/Resources/Fonts"))       // the app's name before
         candidates.append(exe.appending(path: "../../../Assets/Fonts"))                    // .build/<config>/simbia
         candidates.append(URL(fileURLWithPath: #filePath).appending(path: "../../../Assets/Fonts"))
         return candidates.map(\.standardizedFileURL).first { FileManager.default.fileExists(atPath: $0.appending(path: "Poppins-Bold.ttf").path) }

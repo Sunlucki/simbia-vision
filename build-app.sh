@@ -1,7 +1,9 @@
 #!/bin/zsh
 set -euo pipefail
 swift build -c release
-APP_DIR="../Simbia Captions.app"
+# The app is Simbia Vision (Simbia Captions before). Its bundle id and its folder in Application Support keep the old
+# name, so the settings, the logs and the disk access granted to it carry over.
+APP_DIR="../Simbia Vision.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
@@ -27,7 +29,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>SimbiaCaptions</string>
 <key>CFBundleIdentifier</key><string>local.simbia.captions</string>
-<key>CFBundleName</key><string>Simbia Captions</string>
+<key>CFBundleName</key><string>Simbia Vision</string>
+<key>CFBundleDisplayName</key><string>Simbia Vision</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>2.0</string>

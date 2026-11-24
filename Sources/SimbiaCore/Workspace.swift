@@ -174,7 +174,7 @@ public struct Workspace: Equatable, Sendable {
         return """
         # \(w.settings.name) — a Simbia workspace
 
-        This folder is a Simbia Captions workspace: vertical video ads edited in the Simbia app, with Claude working
+        This folder is a Simbia Vision workspace: vertical video ads edited in the Simbia app, with Claude working
         on the same files. `simbia-workspace.json` holds the name, the brand, the dictionary and where everything is.
 
         ## Folders
