@@ -66,12 +66,13 @@ extension BlockingScene {
         public struct Layer: Codable, Hashable, Sendable {
             public var color: String
             public var sleeve: Double
-            /// Where it ends: 0 at the waist · 0.5 over the hips · 1 mid-thigh.
+            /// Where it ends: 0 at the waist · 0.2 over the hips · 0.4 mid-thigh · 0.65 at the knee · 1 at the ankle.
+            /// From mid-thigh down it hangs as a shape of its own (a robe, a long cardigan, a coat).
             public var length: Double
             /// How far it stands open in front: 0 closed · 1 wide open.
             public var open: Double
 
-            public init(color: String = "#C9A26B", sleeve: Double = 1, length: Double = 0.4, open: Double = 0.6) {
+            public init(color: String = "#C9A26B", sleeve: Double = 1, length: Double = 0.2, open: Double = 0.6) {
                 self.color = color; self.sleeve = sleeve; self.length = length; self.open = open
             }
 
@@ -79,7 +80,7 @@ extension BlockingScene {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 color = try c.decodeIfPresent(String.self, forKey: .color) ?? "#C9A26B"
                 sleeve = Wear.share(try c.decodeIfPresent(Double.self, forKey: .sleeve) ?? 1)
-                length = Wear.share(try c.decodeIfPresent(Double.self, forKey: .length) ?? 0.4)
+                length = Wear.share(try c.decodeIfPresent(Double.self, forKey: .length) ?? 0.2)
                 open = Wear.share(try c.decodeIfPresent(Double.self, forKey: .open) ?? 0.6)
             }
         }
@@ -132,11 +133,13 @@ extension BlockingScene {
                             bottom: Bottom(color: "#2F3B52", skirt: true, length: 0.45, flare: 0.3), shoes: Shoes())),
             ("dress", Wear(top: Top(color: "#8C5A7A"), bottom: Bottom(color: "#8C5A7A", skirt: true, length: 0.32, flare: 0.8), shoes: Shoes())),
             ("cardigan", Wear(top: Top(color: "#FFFFFF", neck: 0.4), bottom: Bottom(color: "#2F3B52"),
-                              layer: Layer(color: "#C9A26B", sleeve: 1, length: 0.5, open: 0.6), shoes: Shoes())),
+                              layer: Layer(color: "#C9A26B", sleeve: 1, length: 0.2, open: 0.6), shoes: Shoes())),
             ("jacket", Wear(top: Top(color: "#FFFFFF", neck: 0.5, vee: true), bottom: Bottom(color: "#1F1F24"),
-                            layer: Layer(color: "#1F1F24", sleeve: 1, length: 0.25, open: 0.8), shoes: Shoes())),
+                            layer: Layer(color: "#1F1F24", sleeve: 1, length: 0.1, open: 0.8), shoes: Shoes())),
             ("robe", Wear(top: Top(color: "#FFFFFF", sleeve: 0, neck: 0.6), bottom: Bottom(color: "#FFFFFF", length: 0.17),
-                          layer: Layer(color: "#E9E2D7", sleeve: 0.9, length: 1, open: 0.35), shoes: nil)),
+                          layer: Layer(color: "#E9E2D7", sleeve: 0.9, length: 0.62, open: 0.35), shoes: nil)),
+            ("coat", Wear(top: Top(color: "#E9E2D7", sleeve: 1, neck: 0), bottom: Bottom(color: "#1F1F24"),
+                          layer: Layer(color: "#6E6E73", sleeve: 1, length: 0.7, open: 0.25), shoes: Shoes(height: 0.4))),
             ("shorts", Wear(top: Top(color: "#3F5F7F"), bottom: Bottom(color: "#C9A26B", length: 0.17), shoes: Shoes(color: "#EDEDED"))),
         ]
 
@@ -148,6 +151,8 @@ extension BlockingScene {
             /// The crotch: a skirt hangs free below it.
             public static let fork = 0.47
             public static let hips = 0.53
+            /// Where a long layer leaves the body and hangs.
+            public static let belt = 0.60
         }
 
         /// How far along the arm a sleeve reaches (from the body's middle line), nil = no sleeve.
@@ -165,7 +170,9 @@ extension BlockingScene {
             return bottom.skirt ? 0.46 - bottom.length * 0.41 : Body.fork - bottom.length * (Body.fork - 0.048)
         }
         /// The height of the layer's lower edge.
-        public var layerEdge: Double { 0.60 - (layer?.length ?? 0) * 0.20 }
+        public var layerEdge: Double { Body.belt - (layer?.length ?? 0) * 0.50 }
+        /// The layer is long enough to hang free of the legs — a shape of its own on someone upright.
+        public var layerHangs: Bool { layer != nil && layerEdge < Body.fork + 0.02 }
         /// The height shoes come up to.
         public var shoeTop: Double { 0.052 + (shoes?.height ?? 0) * 0.22 }
     }

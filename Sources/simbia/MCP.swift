@@ -116,8 +116,10 @@ enum MCPServer {
                                 "wear": ["type": "object", "properties": [
                                     "top": ["type": "object", "description": "color \"#RRGGBB\"; sleeve 0 none · 0.25 short · 0.5 elbow · 0.75 three-quarter · 1 wrist; neck 0 turtleneck · 0.25 round · 1 deep; vee true = V neck, false = scoop; length 0 under the bust · 0.4 waist · 1 over the hips"],
                                     "bottom": ["type": "object", "description": "color; skirt true/false; length — trousers: 0 briefs · 0.17 shorts · 0.45 knee · 0.75 capri · 1 ankle; skirt: 0 mini · 0.32 knee · 0.6 midi · 1 floor; rise 0 low · 0.5 waist · 1 high; flare (skirt) 0 straight · 1 full. A dress = a top and a skirt of one colour."],
-                                    "layer": ["type": "object", "description": "worn open over the top (cardigan, jacket, robe): color; sleeve as the top's; length 0 waist · 0.5 hips · 1 mid-thigh; open 0 closed · 1 wide open"],
+                                    "layer": ["type": "object", "description": "worn open over the top (cardigan, jacket, robe): color; sleeve as the top's; length 0 waist · 0.2 hips · 0.4 mid-thigh · 0.65 knee · 1 ankle (from mid-thigh down it hangs as its own shape, like a skirt); open 0 closed · 1 wide open"],
                                     "shoes": ["type": "object", "description": "color; height 0 low shoe · 0.4 ankle boot · 1 to the knee. Left out = barefoot."]]],
+                                "skin": ["type": "string", "description": "the skin's colour \"#RRGGBB\" (or light, dark, mannequin)"],
+                                "hairColor": ["type": "string", "description": "the hair's colour \"#RRGGBB\""],
                                 "workspace": workspaceArg], required: ["ad"])],
         ["name": "suggest_footage", "description": "The footage index's best moments for what is said over a shot (needs the workspace's footage index).",
          "inputSchema": schema(["project": projectArg, "shot": ["type": "integer", "description": "the shot's place in time order, from 0"], "workspace": workspaceArg], required: ["project", "shot"])],
@@ -295,22 +297,31 @@ enum MCPServer {
             func listing() -> String {
                 json(file.scenes.map { scene in
                     ["scene": scene.name, "id": scene.id, "people": scene.people.map { p -> [String: Any] in
-                        var row: [String: Any] = ["name": p.name, "id": p.id, "model": p.model ?? "female"]
+                        var row: [String: Any] = ["name": p.name, "id": p.id, "model": p.model ?? "female", "skin": p.skin ?? "light"]
+                        if let c = p.hairColor { row["hairColor"] = c }
                         if let wear = p.clothes, let data = try? JSONEncoder().encode(wear), let object = try? JSONSerialization.jsonObject(with: data) { row["wear"] = object }
                         return row
                     }] as [String: Any]
                 })
             }
-            guard let raw = a["wear"] else { return (text(listing()), false) }
-            guard let who = a["person"] as? String, let data = try? JSONSerialization.data(withJSONObject: raw),
-                  let wear = try? JSONDecoder().decode(BlockingScene.Wear.self, from: data) else { return (text("person and wear {top, bottom, layer, shoes} are needed"), true) }
+            let skin = a["skin"] as? String, hairColour = a["hairColor"] as? String
+            guard a["wear"] != nil || skin != nil || hairColour != nil else { return (text(listing()), false) }
+            var wear: BlockingScene.Wear?
+            if let raw = a["wear"] {
+                guard let data = try? JSONSerialization.data(withJSONObject: raw), let read = try? JSONDecoder().decode(BlockingScene.Wear.self, from: data) else {
+                    return (text("wear is {top, bottom, layer, shoes}"), true)
+                }
+                wear = read
+            }
+            guard let who = a["person"] as? String else { return (text("person is needed"), true) }
             let only = a["scene"] as? String
             var dressed: [String] = []
             for i in file.scenes.indices where only == nil || file.scenes[i].id == only || file.scenes[i].name.caseInsensitiveCompare(only ?? "") == .orderedSame {
                 for k in file.scenes[i].objects.indices where file.scenes[i].objects[k].kind == .person
                     && (file.scenes[i].objects[k].id == who || file.scenes[i].objects[k].name.caseInsensitiveCompare(who) == .orderedSame) {
-                    file.scenes[i].objects[k].wear = wear
-                    file.scenes[i].objects[k].outfit = nil
+                    if let wear { file.scenes[i].objects[k].wear = wear; file.scenes[i].objects[k].outfit = nil }
+                    if let skin { file.scenes[i].objects[k].skin = skin }
+                    if let hairColour { file.scenes[i].objects[k].hairColor = hairColour }
                     dressed.append("\(file.scenes[i].name) · \(file.scenes[i].objects[k].name)")
                 }
             }

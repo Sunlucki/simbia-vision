@@ -216,6 +216,10 @@ final class RenderTests: XCTestCase {
         old.outfit = .dress; old.top = "#112233"
         XCTAssertEqual(old.clothes?.bottom?.skirt, true)
         XCTAssertEqual(old.clothes?.bottom?.color, "#112233")
+        // a layer from mid-thigh down hangs as its own shape; a short one does not
+        XCTAssertTrue(BlockingScene.Wear(layer: .init(length: 0.62)).layerHangs)
+        XCTAssertFalse(BlockingScene.Wear(layer: .init(length: 0.2)).layerHangs)
+        XCTAssertFalse(BlockingScene.Wear().layerHangs)
         old.wear = BlockingScene.Wear()
         XCTAssertNil(old.clothes)                                           // undressed on purpose
     }

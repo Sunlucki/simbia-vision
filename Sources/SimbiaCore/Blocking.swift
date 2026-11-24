@@ -28,10 +28,13 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         public var d: Double
         /// "#RRGGBB"; a person's is the colour of their label and their mark on the plan.
         public var color: String
-        /// A person: "female" or "male"; "light", "dark" or "mannequin"; the hairstyle's file name ("Hair_Long"), "" = none.
+        /// A person: "female" or "male"; the skin — "light", "dark", "mannequin" or any colour "#RRGGBB"; the hairstyle's
+        /// file name ("Hair_Long"), "" = none.
         public var model: String?
         public var skin: String?
         public var hair: String?
+        /// The hair's (and brows') colour, "#RRGGBB"; nil = as drawn, silver.
+        public var hairColor: String?
         /// A person's pose (`Pose`), nil = standing.
         public var pose: Pose?
         /// What they wear, piece by piece (`Wear`); nil = see `outfit`.

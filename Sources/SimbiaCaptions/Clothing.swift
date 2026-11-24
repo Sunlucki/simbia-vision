@@ -26,7 +26,8 @@ enum Clothing {
     private typealias Depth = (Limb, Float, Float, Float) -> Float
 
     /// The pieces from the skin out, each with its colour. `collar`: the height of the base of the neck. `cone`: a skirt
-    /// hangs as its own shape (someone upright), so only the hips are painted under it.
+    /// and a long layer hang as shapes of their own (someone upright), so under them only the hips, and the layer down
+    /// to the belt, are painted.
     private static func pieces(_ wear: BlockingScene.Wear, collar: Float, cone: Bool) -> [(NSColor, Depth)] {
         var out: [(NSColor, Depth)] = []
         // the front of the body is all that lies before this (the neck stands a little behind the chest)
@@ -69,7 +70,10 @@ enum Clothing {
             }))
         }
         if let l = wear.layer {
-            let edge = Float(wear.layerEdge), reach = BlockingScene.Wear.reach(sleeve: l.sleeve).map(Float.init), open = Float(l.open)
+            let hangs = cone && wear.layerHangs
+            let edge = hangs ? Float(BlockingScene.Wear.Body.belt) - 0.012 : Float(wear.layerEdge)
+            let reach = BlockingScene.Wear.reach(sleeve: l.sleeve).map(Float.init), open = Float(l.open)
+            let narrow: Float = hangs ? 0.030 : 0.012
             out.append((BlockingController.colour(l.color), { limb, x, y, z in
                 switch limb {
                 case .arm: return reach.map { $0 - abs(x) } ?? -1
@@ -79,7 +83,7 @@ enum Clothing {
                     if open > 0, z > front {
                         // open in front: a narrow gap at the hem that widens to the neck, like lapels
                         let up = min(1, max(0, (y - edge) / max(0.01, collar - edge)))
-                        d = min(d, abs(x) - open * (0.012 + 0.062 * up))
+                        d = min(d, abs(x) - open * (narrow + (0.074 - narrow) * up))
                     }
                     return d
                 }
@@ -144,27 +148,54 @@ enum Clothing {
         return image
     }
 
-    /// A skirt as a shape of its own, for someone upright: round the waist, out over the hips, then down to the hem as
-    /// wide as its flare. In the model's metres (`tall`: the model's height), the waist's middle line at x = z = 0.
-    static func skirt(_ wear: BlockingScene.Wear, tall: Double) -> SCNGeometry? {
+    // MARK: Shapes that hang
+
+    /// A skirt's outline for someone upright: round the waist, out over the hips, then down to the hem as wide as its
+    /// flare. Heights and radii as shares of the figure's height.
+    private static func skirtLine(_ wear: BlockingScene.Wear) -> [(y: Double, r: Double)]? {
         guard let bottom = wear.bottom, bottom.skirt else { return nil }
         let hips = BlockingScene.Wear.Body.hips, hem = min(wear.hem, hips - 0.02)
-        let wide = 0.108 + bottom.flare * 0.28 * (hips - hem) + 0.004
-        let profile: [(y: Double, r: Double)] = [(wear.waist, 0.085), ((wear.waist + hips) / 2, 0.101), (hips, 0.108), (hem, wide)]
-        let around = 28
+        return [(wear.waist, 0.085), ((wear.waist + hips) / 2, 0.101), (hips, 0.108), (hem, 0.112 + bottom.flare * 0.28 * (hips - hem))]
+    }
+
+    /// A long layer's outline (a robe, a coat): from the belt down to its hem, always outside a skirt worn under it.
+    private static func coatLine(_ wear: BlockingScene.Wear) -> [(y: Double, r: Double)]? {
+        guard wear.layerHangs else { return nil }
+        let belt = BlockingScene.Wear.Body.belt, hips = BlockingScene.Wear.Body.hips, hem = wear.layerEdge
+        var line: [(y: Double, r: Double)] = [(belt, 0.094), ((belt + hips) / 2, 0.108), (hips, 0.116)]
+        let under = skirtLine(wear)
+        if let skirtHem = under?.last?.y, skirtHem > hem + 0.01, skirtHem < hips - 0.01 { line.append((skirtHem, 0.116 + 0.12 * (hips - skirtHem))) }
+        line.append((hem, 0.116 + 0.12 * (hips - hem)))
+        guard let under else { return line }
+        /// The skirt's radius at a height (nil above its waist or below its hem).
+        func skirt(at y: Double) -> Double? {
+            for (a, b) in zip(under, under.dropFirst()) where y <= a.y && y >= b.y {
+                return a.r + (b.r - a.r) * (a.y - y) / max(0.0001, a.y - b.y)
+            }
+            return nil
+        }
+        return line.map { p in (p.y, max(p.r, (skirt(at: p.y) ?? 0) + 0.007)) }
+    }
+
+    /// A surface turned about the figure's middle line along an outline, in the model's metres. `gap`: half the width
+    /// left open in front at each height (shares of the height), nil = closed all round.
+    private static func turned(_ line: [(y: Double, r: Double)], tall: Double, colour: String, gap: ((Double) -> Double)? = nil) -> SCNGeometry {
+        let around = 32
         var points: [SCNVector3] = [], normals: [SCNVector3] = [], indices: [Int32] = []
-        for (row, p) in profile.enumerated() {
+        for (row, p) in line.enumerated() {
             // the cloth's slope here, for the light
-            let a = profile[max(0, row - 1)], b = profile[min(profile.count - 1, row + 1)]
+            let a = line[max(0, row - 1)], b = line[min(line.count - 1, row + 1)]
             let slope = (b.r - a.r) / max(0.001, a.y - b.y)
+            let open = gap.map { asin(min(0.95, $0(p.y) / p.r)) } ?? 0
             for k in 0...around {
-                let angle = Double(k) / Double(around) * 2 * .pi
+                // from the front's left edge all the way round to its right edge (the front is +z)
+                let angle = .pi / 2 + open + Double(k) / Double(around) * (2 * .pi - 2 * open)
                 points.append(SCNVector3(cos(angle) * p.r * tall, p.y * tall, sin(angle) * p.r * tall))
                 let n = simd_normalize(simd_double3(cos(angle), slope, sin(angle)))
                 normals.append(SCNVector3(n.x, n.y, n.z))
             }
         }
-        for row in 0..<(profile.count - 1) {
+        for row in 0..<(line.count - 1) {
             for k in 0..<around {
                 let a = Int32(row * (around + 1) + k), b = a + Int32(around + 1)
                 indices += [a, a + 1, b, a + 1, b + 1, b]
@@ -173,8 +204,62 @@ enum Clothing {
         let shape = SCNGeometry(sources: [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals)],
                                 elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
         let cloth = SCNMaterial()
-        cloth.diffuse.contents = BlockingController.colour(bottom.color); cloth.lightingModel = .lambert; cloth.isDoubleSided = true
+        cloth.diffuse.contents = BlockingController.colour(colour); cloth.lightingModel = .lambert; cloth.isDoubleSided = true
         shape.materials = [cloth]
         return shape
+    }
+
+    /// A skirt as a shape of its own, for someone upright. `tall`: the model's height, metres.
+    static func skirt(_ wear: BlockingScene.Wear, tall: Double) -> SCNGeometry? {
+        guard let line = skirtLine(wear), let bottom = wear.bottom else { return nil }
+        return turned(line, tall: tall, colour: bottom.color)
+    }
+
+    /// A long layer below the belt as a shape of its own, open in front as far as the layer is.
+    static func coat(_ wear: BlockingScene.Wear, tall: Double) -> SCNGeometry? {
+        guard let line = coatLine(wear), let layer = wear.layer else { return nil }
+        let belt = BlockingScene.Wear.Body.belt, hem = wear.layerEdge
+        return turned(line, tall: tall, colour: layer.color, gap: layer.open < 0.02 ? nil : { y in
+            layer.open * (0.030 + 0.022 * (belt - y) / max(0.01, belt - hem))           // a little wider towards the hem
+        })
+    }
+
+    // MARK: Skin and hair of any colour
+
+    /// A picture of the models (a skin, a hair) brought to a colour: its own shading stays, its usual colour becomes
+    /// `colour`. `skin`: only what is skin-coloured changes — the underwear and the whites of the eyes stay as drawn.
+    static func tinted(_ url: URL, to colour: NSColor, skin: Bool) -> NSImage? {
+        let key = "tint|\(url.lastPathComponent)|\(colour.description)|\(skin)"
+        if let known = made[key] { return known }
+        guard let source = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let w = source.width, h = source.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { return nil }
+        ctx.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        /// How much a pixel is the picture's own stuff: skin is the coloured part of its picture, hair is all of it.
+        func share(_ r: Float, _ g: Float, _ b: Float) -> Float {
+            guard skin else { return 1 }
+            let top = max(r, g, b)
+            return top <= 0 ? 0 : min(1, max(0, ((top - min(r, g, b)) / top - 0.12) / 0.16))
+        }
+        var sum = (Float(0), Float(0), Float(0)), weight: Float = 0
+        for i in stride(from: 0, to: w * h * 4, by: 16) {                       // every fourth pixel is enough for the mean
+            let r = Float(px[i]), g = Float(px[i + 1]), b = Float(px[i + 2]), s = share(r, g, b)
+            sum.0 += r * s; sum.1 += g * s; sum.2 += b * s; weight += s
+        }
+        guard weight > 0, let want = colour.usingColorSpace(.sRGB) else { return nil }
+        let gain = (Float(want.redComponent) * 255 / max(1, sum.0 / weight), Float(want.greenComponent) * 255 / max(1, sum.1 / weight),
+                    Float(want.blueComponent) * 255 / max(1, sum.2 / weight))
+        for i in stride(from: 0, to: w * h * 4, by: 4) {
+            let r = Float(px[i]), g = Float(px[i + 1]), b = Float(px[i + 2]), s = share(r, g, b)
+            guard s > 0 else { continue }
+            px[i] = UInt8(min(255, r + (r * gain.0 - r) * s)); px[i + 1] = UInt8(min(255, g + (g * gain.1 - g) * s)); px[i + 2] = UInt8(min(255, b + (b * gain.2 - b) * s))
+        }
+        guard let out = ctx.makeImage() else { return nil }
+        let image = NSImage(cgImage: out, size: NSSize(width: w, height: h))
+        if made.count > 60 { made.removeAll() }
+        made[key] = image
+        return image
     }
 }

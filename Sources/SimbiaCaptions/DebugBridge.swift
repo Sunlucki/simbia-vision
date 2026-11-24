@@ -209,7 +209,7 @@ import SimbiaCore
                 }
             case "who":                        // block who <#> hair|skin|model <value>
                 if let o = objects[safe: k], let v = words[safe: 4] {
-                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; case "pose": o.pose = BlockingScene.Pose(rawValue: v); case "outfit": o.outfit = BlockingScene.Outfit(rawValue: v); case "top": o.top = "#" + v; case "bottom": o.bottom = "#" + v
+                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "haircolor": o.hairColor = v == "none" ? nil : v; case "model": o.model = v; case "pose": o.pose = BlockingScene.Pose(rawValue: v); case "outfit": o.outfit = BlockingScene.Outfit(rawValue: v); case "top": o.top = "#" + v; case "bottom": o.bottom = "#" + v
                         case "wear": o.wear = try? JSONDecoder().decode(BlockingScene.Wear.self, from: Data(v.utf8)); o.outfit = nil      // json without spaces
                         default: break } }
                 }
