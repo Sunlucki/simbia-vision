@@ -248,6 +248,20 @@ struct PipelineGrid: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                if stage == .mood {
+                    // a moodboard is looked at take by take: the scenes are the row to switch between, and the picked
+                    // scene's takes fill the grid, all at once
+                    scenes(items)
+                    if let item = job.selectedPipelineItem {
+                        let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
+                                ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
+                            }
+                            .padding(.bottom, 8)
+                        }
+                    }
+                } else {
                 if let item = job.selectedPipelineItem, item.takes.count > 1 { takes(item) }
                 // in the order of the story: the start top left, the end bottom right
                 let wide = items.filter { (aspects[$0.id] ?? 0) > 1.15 }.count * 2 > items.count
@@ -256,6 +270,7 @@ struct PipelineGrid: View {
                         ForEach(items) { item in card(item, box: wide ? 16.0 / 9 : 9.0 / 16) }
                     }
                     .padding(.bottom, 8)
+                }
                 }
             }
         }
@@ -299,6 +314,81 @@ struct PipelineGrid: View {
                           : waiting > 0 ? job.t("Сначала отметь все карточки", "Mark every card first", "Notez d’abord toutes les cartes") : "")
             }
         }
+    }
+
+    /// The moodboard's scenes in a row, in the order of the story: the picked one's takes are in the grid under it.
+    private func scenes(_ items: [Pipeline.Item]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text(job.t("Сцены", "Scenes", "Scènes")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                ForEach(items) { item in
+                    let on = job.pipelineItem == item.id
+                    let mark = job.board?.mark(item)
+                    let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
+                    Button { job.select(item) } label: {
+                        HStack(spacing: 6) {
+                            PipelineThumb(url: shown.flatMap { job.board?.url($0) }, kind: item.kind)
+                                .frame(width: 54, height: 40).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    if let scene = item.scene { Text(scene).font(.system(size: 11, weight: .bold)).opacity(0.6) }
+                                    Text(item.label).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                                }
+                                Text(job.t("дублей: \(item.takes.count)", "\(item.takes.count) take(s)", "\(item.takes.count) prise(s)")).font(.system(size: 10.5)).opacity(0.6)
+                            }
+                            if let mark {
+                                Image(systemName: mark.mark.icon).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
+                                    .frame(width: 18, height: 18).background(mark.mark.tint, in: Circle())
+                            } else {
+                                Circle().fill(Color(red: 1, green: 0.74, blue: 0.25)).frame(width: 7, height: 7)
+                                    .help(job.t("ждёт тебя", "waiting for you", "en attente"))
+                            }
+                        }
+                        .padding(.leading, 4).padding(.trailing, 10).frame(height: 48)
+                        .foregroundStyle(on ? Color.black : Theme.text)
+                        .background(on ? Color.white : Theme.rowFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(on ? .clear : Theme.rowStroke, lineWidth: 1))
+                    }
+                    .buttonStyle(BouncyButtonStyle())
+                }
+            }
+        }
+    }
+
+    /// One take of the picked scene as a card of the moodboard's grid: the one in the preview is outlined, the session's
+    /// pick starred, the one the person marked carries the mark.
+    private func takeCard(_ item: Pipeline.Item, _ take: Pipeline.Take, _ index: Int, box: CGFloat) -> some View {
+        let on = take.id == job.pipelineTake
+        let mark = job.board?.mark(item).flatMap { $0.take == take.id ? $0 : nil }
+        return Button { job.select(item, take: take.id) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.clear.aspectRatio(box, contentMode: .fit)
+                    .overlay {
+                        PipelineThumb(url: job.board?.url(take), kind: item.kind) { aspect in
+                            let key = item.id + "/" + take.id
+                            if aspects[key] != aspect { aspects[key] = aspect }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if let mark {
+                            Image(systemName: mark.mark.icon).font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 24, height: 24).background(mark.mark.tint, in: Circle()).padding(6)
+                        }
+                    }
+                HStack(spacing: 5) {
+                    Text(take.label ?? job.t("Дубль \(index + 1)", "Take \(index + 1)", "Prise \(index + 1)")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    if item.pick == take.id {
+                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3))
+                            .help(job.t("Этот дубль советует сессия", "The session recommends this take", "La session recommande cette prise"))
+                    }
+                }
+            }
+            .padding(8)
+            .background(on ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(on ? Color.white.opacity(0.85) : Theme.rowStroke, lineWidth: on ? 2 : 1))
+        }
+        .buttonStyle(BouncyButtonStyle())
     }
 
     /// The picked item's takes: the one shown in the preview, Claude's pick starred.
