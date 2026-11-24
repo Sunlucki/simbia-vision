@@ -231,6 +231,7 @@ extension Job {
         sync.timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkFile(); self?.watchPreview() }
         }
+        sync.timer?.tolerance = 0.15                    // lets macOS line the wake-up up with others (energy)
         // switching to another app saves too, so nothing waits on the timer while the app is in the background
         NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { _ = self?.saveIfChanged() } }

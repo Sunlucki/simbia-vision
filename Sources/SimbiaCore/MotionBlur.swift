@@ -41,14 +41,30 @@ enum MotionBlur {
         let small = CGAffineTransform(scaleX: CGFloat(fw) / size.width, y: CGFloat(fh) / size.height)
         let canvas = CGRect(origin: .zero, size: size), flowRect = CGRect(x: 0, y: 0, width: fw, height: fh)
 
-        // 1. the motion of every pixel, previous → current
-        guard let a = buffer(fw, fh), let b = buffer(fw, fh) else { return current }
+        // 1. the motion of every pixel, previous → current. The picture itself is drawn once, at full size (the blur
+        // needs it there anyway), and its small copy for the flow is made from that — not the whole chain a second time.
+        guard let a = buffer(fw, fh), let b = buffer(fw, fh), let source = buffer(w, h) else { return current }
         ci.render(previous.cropped(to: canvas).transformed(by: small), to: a, bounds: flowRect, colorSpace: srgb)
-        ci.render(current.cropped(to: canvas).transformed(by: small), to: b, bounds: flowRect, colorSpace: srgb)
+        ci.render(current.cropped(to: canvas), to: source, bounds: canvas, colorSpace: srgb)
+        ci.render(CIImage(cvPixelBuffer: source, options: [.colorSpace: srgb]).transformed(by: small), to: b, bounds: flowRect, colorSpace: srgb)
         var (from, to) = (a, b)
-        if let next, same(a, b), let c = buffer(fw, fh) {       // a repeated frame: measure towards the next one
+        let sharp = CIImage(cvPixelBuffer: source, options: [.colorSpace: srgb])
+        // The frame before may be another picture altogether: a generated clip (Seedance) holds several angles with cuts
+        // of its own, and a shot cut at one of them gets the other angle as its «frame before» — the flow between two
+        // different pictures smeared the shot's first frame. So: a jump from the frame before that the frame after does
+        // not continue is a cut, and the motion is measured towards the frame after instead (or the frame is left sharp).
+        let jump = distance(a, b)
+        if jump < sameLevel || jump > cutSuspect {
+            guard let next, let c = buffer(fw, fh) else { return jump > cutCertain ? sharp : current }
             ci.render(next.cropped(to: canvas).transformed(by: small), to: c, bounds: flowRect, colorSpace: srgb)
-            (from, to) = (b, c)
+            let onward = distance(b, c)
+            if jump < sameLevel {                                // a repeated frame: measure towards the next one
+                if onward > cutCertain { return sharp }          // …which is past a cut: nothing to measure
+                (from, to) = (b, c)
+            } else if jump > cutRatio * max(onward, 0.5) {       // a cut before this frame
+                if onward < sameLevel { return sharp }
+                (from, to) = (b, c)
+            }                                                    // else fast motion on both sides: the flow as usual
         }
         let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: to, options: [:])
         request.revision = VNGenerateOpticalFlowRequestRevision1
@@ -56,19 +72,20 @@ enum MotionBlur {
         request.outputPixelFormat = kCVPixelFormatType_TwoComponent32Float
         guard (try? VNImageRequestHandler(cvPixelBuffer: from, options: [:]).perform([request])) != nil,
               let flow = (request.results?.first as? VNPixelBufferObservation)?.pixelBuffer else { return current }
-        return apply(current, flow: flow, scale: Double(w) / Double(fw) * shutter, size: size)
+        return apply(current, flow: flow, scale: Double(w) / Double(fw) * shutter, size: size, drawn: source)
     }
 
     /// Blurs `current` along a motion field `flow` (2 × Float32, covering the whole canvas, top-left), its vectors
     /// times `scale` in canvas px — the frame's own motion, or the motion a cut carries over from the shot before.
-    static func apply(_ current: CIImage, flow: CVPixelBuffer, scale: Double, size: CGSize) -> CIImage {
+    /// `drawn`: `current` already drawn into a canvas-sized buffer (by the caller that measured the flow from it).
+    static func apply(_ current: CIImage, flow: CVPixelBuffer, scale: Double, size: CGSize, drawn: CVPixelBuffer? = nil) -> CIImage {
         guard scale > 0.001, let ci, let queue, let pipeline, let cache else { return current }
         let w = Int(size.width), h = Int(size.height)
         let canvas = CGRect(origin: .zero, size: size)
 
         // 2. the picture as it is, and a buffer for the blurred one (both top-left like the flow)
-        guard let source = buffer(w, h), let output = buffer(w, h) else { return current }
-        ci.render(current.cropped(to: canvas), to: source, bounds: canvas, colorSpace: srgb)
+        guard let source = drawn ?? buffer(w, h), let output = buffer(w, h) else { return current }
+        if drawn == nil { ci.render(current.cropped(to: canvas), to: source, bounds: canvas, colorSpace: srgb) }
         // the CVMetalTextures are kept until the GPU is done with them
         guard let srcT = texture(source, .bgra8Unorm, cache), let dstT = texture(output, .bgra8Unorm, cache),
               let vecT = texture(flow, .rg32Float, cache),
@@ -122,13 +139,20 @@ enum MotionBlur {
         return (out, w)
     }
 
+    /// How far apart two frames are (mean difference, 0…255): under `sameLevel` a generator's repeated frame; over
+    /// `cutSuspect` it may be a cut (decided against the next pair, `cutRatio` times calmer); over `cutCertain` with
+    /// nothing to compare with, it is one.
+    static let sameLevel = 0.6, cutSuspect = 7.0, cutRatio = 2.5, cutCertain = 22.0
+
     /// Two small frames that are (nearly) the same picture — a generator's repeated frame.
-    static func same(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Bool {
+    static func same(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Bool { distance(a, b) < sameLevel }
+
+    static func distance(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Double {
         CVPixelBufferLockBaseAddress(a, .readOnly); CVPixelBufferLockBaseAddress(b, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(a, .readOnly); CVPixelBufferUnlockBaseAddress(b, .readOnly) }
-        guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return false }
+        guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return 255 }
         return difference(pa, pb, CVPixelBufferGetWidth(a), CVPixelBufferGetHeight(a),
-                          CVPixelBufferGetBytesPerRow(a), CVPixelBufferGetBytesPerRow(b)) < 0.6
+                          CVPixelBufferGetBytesPerRow(a), CVPixelBufferGetBytesPerRow(b))
     }
 
     static func same(_ a: CGImage, _ b: CGImage) -> Bool {

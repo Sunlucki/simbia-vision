@@ -415,6 +415,6 @@ extension Project {
 extension CaptionStyle {
     /// The caption's text size as a share of the style's normal size: under 1 when it had to shrink to fit.
     public func textScale(_ chunk: Chunk, options: CaptionOptions = CaptionOptions()) -> Double {
-        CaptionPainter.layout(chunk, style: self, options: options).size / CaptionPainter.base / max(0.01, options.textSize)
+        CaptionPainter.fitSize(chunk, style: self, options: options) / CaptionPainter.base / max(0.01, options.textSize)
     }
 }

@@ -12,7 +12,11 @@ public final class RenderContext: @unchecked Sendable {
     public let projectURL: URL?
     public let drawsOverlay: Bool
     public let size: CGSize
-    let ci: CIContext
+    /// One Core Image context for every build: a context of its own per build compiled its kernels again after each
+    /// edit (the first frames after a rebuild stuttered) and each kept its Metal programs in memory.
+    static let sharedCI = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, .cacheIntermediates: false])
+    var ci: CIContext { Self.sharedCI }
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
     let blurs: [BlurWindow]
     let sequences: [FrameSequence]
@@ -48,7 +52,6 @@ public final class RenderContext: @unchecked Sendable {
         self.projectURL = projectURL
         self.drawsOverlay = drawsOverlay
         size = CGSize(width: project.canvas.width, height: project.canvas.height)
-        ci = CIContext(options: [.workingColorSpace: srgb, .outputColorSpace: srgb, .cacheIntermediates: false])
         blurs = project.titles.filter(\.blur).map(BlurWindow.init)
         sequences = project.overlays.compactMap { FrameSequence(clip: $0, projectURL: projectURL) }
         grades = Self.grades(of: project)
@@ -82,6 +85,12 @@ public final class RenderContext: @unchecked Sendable {
     /// every keyed video's key colour.
     public func prepareEdges() async {
         await prepareKeys()
+        // a motion field is ~1 MB: keep the ones this edit can use (and a few more, for undo), not every clip ever opened
+        let mine = Set(ordered.flatMap { [Self.edgeKey($0, exit: true), Self.edgeKey($0, exit: false)] })
+        Self.edgeLock.withLock {
+            guard Self.edges.count > mine.count + 48 else { return }
+            for key in Self.edges.keys where !mine.contains(key) { Self.edges.removeValue(forKey: key) }
+        }
         guard let look = lock.withLock({ self.look }), look.on, look.motionBlur > 0.001, look.cutBlur else { return }
         var todo: [(Shot, Bool)] = []
         for (i, shot) in ordered.enumerated() {
@@ -105,7 +114,7 @@ public final class RenderContext: @unchecked Sendable {
         if edgeLock.withLock({ edges[key] != nil }) { return }
         let v = await measureEdge(shot, exit: exit, projectURL: projectURL, canvas: canvas)
         edgeLock.withLock {
-            if edges.count > 600 { edges.removeAll() }
+            if edges.count > 400 { edges.removeAll() }
             edges[key] = .some(v); measuring.remove(key)
         }
     }

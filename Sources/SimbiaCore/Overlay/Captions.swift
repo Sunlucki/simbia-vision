@@ -169,8 +169,24 @@ enum CaptionPainter {
     static func uniformSize(_ chunks: [Chunk], style: CaptionStyle, options: CaptionOptions) -> Double? {
         guard !style.look.isFilm else { return nil }
         var own = options; own.fixedSize = nil
-        return chunks.filter { !$0.words.isEmpty }.map { layout($0, style: style, options: own).size }.min()
+        return chunks.filter { !$0.words.isEmpty }.map { fitSize($0, style: style, options: own) }.min()
     }
+
+    /// The size a caption is laid out at — remembered by what it depends on (the style, the track's settings and the
+    /// words, not their times), so the checks and «same size» don't typeset every caption again after each edit.
+    static func fitSize(_ chunk: Chunk, style: CaptionStyle, options: CaptionOptions) -> Double {
+        let key = "\(style.id)|\(options.look)|\(options.entrance == .karaoke)|\(options.textSize)|\(options.fixedSize ?? 0)|"
+            + chunk.words.map { ($0.accent ? "A" : "a") + $0.text + ($0.br == true ? "\n" : "") }.joined(separator: "\u{1F}")
+        if let known = sizeLock.withLock({ sizes[key] }) { return known }
+        let size = layout(chunk, style: style, options: options).size
+        sizeLock.withLock {
+            if sizes.count > 6000 { sizes.removeAll() }
+            sizes[key] = size
+        }
+        return size
+    }
+    nonisolated(unsafe) private static var sizes: [String: Double] = [:]
+    private static let sizeLock = NSLock()
 
     /// Two lines: where the editor broke it (a word's `br`), else the break that makes the longer line shortest; one
     /// size for both — the caption's own, or `fixed` when every caption is to be the same size.

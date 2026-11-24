@@ -90,7 +90,7 @@ extension Project {
             guard range.duration > .zero else { continue }
             if Self.stillTypes.contains((layer.src as NSString).pathExtension.lowercased()) {
                 layerInstructions.append(ShotInstruction(range: range, shot: layer, track: kCMPersistentTrackID_Invalid, orientation: .identity,
-                                                         context: context))
+                                                         context: context, borrowsContext: true))
                 continue
             }
             do {
@@ -111,7 +111,7 @@ extension Project {
                 }
                 layerLanes[lane].end = range.end.seconds
                 layerInstructions.append(ShotInstruction(range: range, shot: layer, track: track.trackID,
-                                                         orientation: try await sourceTrack.load(.preferredTransform), context: context))
+                                                         orientation: try await sourceTrack.load(.preferredTransform), context: context, borrowsContext: true))
             } catch {
                 missing.append(layer.src)
             }
@@ -417,11 +417,16 @@ final class ShotInstruction: NSObject, AVVideoCompositionInstructionProtocol, @u
     let orientation: CGAffineTransform
     /// The overlay track's tracks: their frames come along, so a video laid over this stretch can be drawn.
     let layers: [CMPersistentTrackID]
-    let context: RenderContext
+    /// The build's context. An instruction of the video composition keeps it alive; an overlay-track video's instruction
+    /// is kept by the context itself (`RenderContext.layers`), so it only borrows it — owning it too made a cycle, and
+    /// every rebuild of a project with overlay videos stayed in memory for good.
+    var context: RenderContext { owned ?? borrowed! }
+    private let owned: RenderContext?
+    private weak var borrowed: RenderContext?
 
     init(range: CMTimeRange, shot: Shot, track: CMPersistentTrackID, previous: CMPersistentTrackID = kCMPersistentTrackID_Invalid,
          next: CMPersistentTrackID = kCMPersistentTrackID_Invalid, step: Double = 1 / 30, tween: Tween? = nil, orientation: CGAffineTransform,
-         layers: [CMPersistentTrackID] = [], context: RenderContext) {
+         layers: [CMPersistentTrackID] = [], context: RenderContext, borrowsContext: Bool = false) {
         timeRange = range
         self.shot = shot
         self.track = track
@@ -431,7 +436,8 @@ final class ShotInstruction: NSObject, AVVideoCompositionInstructionProtocol, @u
         self.tween = tween
         self.orientation = orientation
         self.layers = layers
-        self.context = context
+        owned = borrowsContext ? nil : context
+        borrowed = borrowsContext ? context : nil
         requiredSourceTrackIDs = ([track, previous, next] + layers).filter { $0 != kCMPersistentTrackID_Invalid }.map { NSNumber(value: $0) }
     }
 
