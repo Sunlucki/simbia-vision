@@ -34,6 +34,10 @@ public struct BlockingScene: Codable, Equatable, Sendable {
         public var hair: String?
         /// A person's pose (`Pose`), nil = standing.
         public var pose: Pose?
+        /// What they wear (`Outfit`), nil = nothing over the model's own underwear; and its colours, "#RRGGBB".
+        public var outfit: Outfit?
+        public var top: String?
+        public var bottom: String?
         public var fov: Double?
 
         public init(id: String, kind: Kind, name: String, x: Double = 0, y: Double = 0, z: Double = 0, turn: Double = 0, tilt: Double = 0,
@@ -47,6 +51,19 @@ public struct BlockingScene: Codable, Equatable, Sendable {
     /// How a person holds themselves.
     public enum Pose: String, Codable, Sendable, CaseIterable {
         case stand, sit, walk, crossed, toFace, holdOut, phone, lie
+    }
+
+    /// What a person wears — painted on the figure, so it fits close.
+    public enum Outfit: String, Codable, Sendable, CaseIterable {
+        /// A short-sleeved top and trousers.
+        case tee
+        /// A long-sleeved top and trousers.
+        case shirt
+        /// A short-sleeved dress to the knee.
+        case dress
+        /// A short-sleeved top and shorts.
+        case shorts
+        case none
     }
 
     /// A line said in a shot: who (a person of the scene, by id) and what.
@@ -257,6 +274,10 @@ public struct BlockingScene: Codable, Equatable, Sendable {
             o.kind = .person
             o.model = model ?? "female"; o.skin = "light"; o.hair = o.model == "male" ? "Hair_SimpleParted" : "Hair_Long"
             o.h = o.model == "male" ? 1.80 : 1.68; o.w = 0.5; o.d = 0.3
+            // dressed from the start
+            o.outfit = o.model == "male" ? .tee : .shirt
+            o.top = o.model == "male" ? "#3F5F7F" : "#E9E2D7"
+            o.bottom = o.model == "male" ? "#2B2D33" : "#2F3B52"
             o.color = palette[scene.people.count % palette.count]
         }
         return o

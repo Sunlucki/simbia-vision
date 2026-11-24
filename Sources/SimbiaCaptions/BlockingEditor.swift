@@ -476,7 +476,7 @@ final class BlockingController: ObservableObject {
         let live = Set(scene.objects.map(\.id))
         for (id, node) in nodes where !live.contains(id) { node.removeFromParentNode(); nodes[id] = nil; built[id] = nil }
         for o in scene.objects {
-            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.pose?.rawValue ?? "")"
+            let look = "\(o.kind.rawValue)|\(o.w)|\(o.h)|\(o.d)|\(o.color)|\(o.model ?? "")|\(o.skin ?? "")|\(o.hair ?? "")|\(o.name)|\(o.pose?.rawValue ?? "")|\(o.outfit?.rawValue ?? "")|\(o.top ?? "")|\(o.bottom ?? "")"
             if built[o.id] != look {
                 nodes[o.id]?.removeFromParentNode()
                 let node = Self.make(o)
@@ -666,7 +666,8 @@ final class BlockingController: ObservableObject {
         case .sphere:
             node.addChildNode(solidNode(SCNSphere(radius: o.w / 2), y: o.w / 2))
         case .person, .camera:
-            if let (body, drop) = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "", pose: o.pose ?? .stand) {
+            if let (body, drop) = person(model: o.model ?? "female", skin: o.skin ?? "light", hair: o.hair ?? "", pose: o.pose ?? .stand,
+                                         outfit: o.outfit ?? .none, top: colour(o.top ?? "#E9E2D7"), bottom: colour(o.bottom ?? "#2F3B52")) {
                 // the models' own heights, soles on the floor (their boxes would count the hair in, and a tall hairstyle
                 // would shrink the person)
                 let tall = o.model == "male" ? 1.81 : 1.77
@@ -708,21 +709,33 @@ final class BlockingController: ObservableObject {
 
     /// A low-poly person (Quaternius, CC0) from the app's resources, with a skin and a hairstyle, standing at ease (the
     /// model's own pose holds its arms straight out). "mannequin": one plain colour instead of the skin's picture.
-    private static func person(model: String, skin: String, hair: String, pose: BlockingScene.Pose) -> (SCNNode, Double)? {
+    private static func person(model: String, skin: String, hair: String, pose: BlockingScene.Pose,
+                               outfit: BlockingScene.Outfit, top: NSColor, bottom: NSColor) -> (SCNNode, Double)? {
         guard let folder = Bundle.main.resourceURL?.appending(path: "Models/people") else { return nil }
         let male = model == "male"
         let file = folder.appending(path: male ? "Superhero_Male_FullBody.gltf" : "Superhero_Female_FullBody.gltf")
         let skinFile = male ? (skin == "dark" ? "T_Superhero_Male_Dark.png" : "T_Superhero_Male_Ligh.png")
                             : (skin == "dark" ? "T_Superhero_Female_Dark_BaseColor.png" : "T_Superhero_Female_Light_BaseColor.png")
-        guard let body = GLTF.load(file, picture: { name in name.contains("Superhero") ? folder.appending(path: skinFile) : nil }) else { return nil }
+        var surface: GLTF.Surface?
+        guard let body = GLTF.load(file, picture: { name in name.contains("Superhero") ? folder.appending(path: skinFile) : nil },
+                                   inspect: { if $0.material.contains("Superhero") { surface = $0 } }) else { return nil }
         // the model's own hair gives way to the chosen hairstyle (the brows stay)
         body.enumerateHierarchy { n, _ in
             if n.geometry?.firstMaterial?.name?.contains("Hair") == true, n.name?.contains("Eyebrow") != true { n.geometry = nil; n.skinner = nil }
         }
-        if skin == "mannequin" {
+        // a dress's skirt hangs only on someone upright: seated or lying, the cloth is on the thighs instead
+        let skirted = outfit == .dress && pose != .sit && pose != .lie
+        // the outfit is painted on the body's picture (a mannequin's body is one plain colour under it)
+        let dressed: NSImage? = outfit == .none ? nil : surface.flatMap { s in
+            Clothing.picture(key: "\(model)|\(skin)|\(outfit.rawValue)|\(top.description)|\(bottom.description)|\(skirted)",
+                             base: skin == "mannequin" ? nil : NSImage(contentsOf: folder.appending(path: skinFile)),
+                             surface: s, height: male ? 1.81 : 1.77, outfit: outfit, top: top, bottom: bottom,
+                             collar: male ? 0.858 : 0.838, skirt: skirted)
+        }
+        if skin == "mannequin" || dressed != nil {
             body.enumerateHierarchy { n, _ in
                 guard let m = n.geometry?.firstMaterial, m.name?.contains("Superhero") == true else { return }
-                m.diffuse.contents = NSColor(white: 0.78, alpha: 1)
+                m.diffuse.contents = dressed ?? NSColor(white: 0.78, alpha: 1)
             }
         }
         // hair follows the head: fixed to its bone, where the hairstyle's file has it
@@ -749,6 +762,18 @@ final class BlockingController: ObservableObject {
                 fitted.position.y = CGFloat(lift)
                 body.addChildNode(fitted)
             }
+        }
+        // a dress has a skirt of its own: a bell from the waist to the knee, on the hips' bone
+        if skirted, let hips = body.childNode(withName: "pelvis", recursively: true) {
+            let tall: CGFloat = male ? 1.81 : 1.77
+            let waistY = 0.605 * tall, hemY = 0.33 * tall
+            let bell = SCNCone(topRadius: 0.155 * tall / 1.77, bottomRadius: 0.27 * tall / 1.77, height: waistY - hemY)
+            bell.firstMaterial?.diffuse.contents = top; bell.firstMaterial?.lightingModel = .lambert; bell.firstMaterial?.isDoubleSided = true
+            let skirt = SCNNode(geometry: bell)
+            // (matrices go right to left: flattened front to back, set at its height, then into the bone)
+            let placed = SCNMatrix4Mult(SCNMatrix4MakeScale(1, 1, 0.72), SCNMatrix4MakeTranslation(0, (waistY + hemY) / 2, -0.01))
+            skirt.transform = SCNMatrix4Mult(placed, SCNMatrix4Invert(hips.worldTransform))
+            hips.addChildNode(skirt)
         }
         let drop = Self.pose(body, pose)
         body.enumerateHierarchy { n, _ in n.categoryBitMask = solid }
@@ -1256,6 +1281,13 @@ struct BlockingEditor: View {
             choice(job.t("Поза", "Pose", "Pose"), BlockingScene.Pose.allCases.map { ($0.rawValue, poseName($0)) }, (o.pose ?? .stand).rawValue) { v in
                 controller.update(o.id) { $0.pose = BlockingScene.Pose(rawValue: v) }
             }
+            choice(job.t("Одежда", "Clothes", "Vêtements"), BlockingScene.Outfit.allCases.map { ($0.rawValue, outfitName($0)) }, (o.outfit ?? .none).rawValue) { v in
+                controller.update(o.id) { $0.outfit = BlockingScene.Outfit(rawValue: v) }
+            }
+            if (o.outfit ?? .none) != .none {
+                cloth(job.t(o.outfit == .dress ? "Платье" : "Верх", o.outfit == .dress ? "Dress" : "Top", o.outfit == .dress ? "Robe" : "Haut"), o.top ?? "#E9E2D7") { v in controller.update(o.id) { $0.top = v } }
+                if o.outfit != .dress { cloth(job.t("Низ", "Bottom", "Bas"), o.bottom ?? "#2F3B52") { v in controller.update(o.id) { $0.bottom = v } } }
+            }
             row(job.t("Рост", "Height", "Taille"), o.h, 1.2...2.1, "%.2f м") { v in controller.update(o.id) { $0.h = (v * 100).rounded() / 100 } }
             choice(job.t("Кто", "Who", "Qui"), [("female", job.t("Женщина", "Woman", "Femme")), ("male", job.t("Мужчина", "Man", "Homme"))], o.model ?? "female") { v in
                 controller.update(o.id) { $0.model = v }
@@ -1277,6 +1309,33 @@ struct BlockingEditor: View {
         HStack(spacing: 8) {
             Pill(job.t("Копия", "Duplicate", "Dupliquer"), icon: "plus.square.on.square") { controller.duplicate(o.id) }
             Pill(job.t("Удалить", "Delete", "Supprimer"), icon: "trash", destructive: true) { controller.delete(o.id) }
+        }
+    }
+
+    private func outfitName(_ outfit: BlockingScene.Outfit) -> String {
+        switch outfit {
+        case .tee: return job.t("Футболка и брюки", "Tee and trousers", "T-shirt et pantalon")
+        case .shirt: return job.t("Длинный рукав и брюки", "Long sleeves and trousers", "Manches longues et pantalon")
+        case .dress: return job.t("Платье", "Dress", "Robe")
+        case .shorts: return job.t("Футболка и шорты", "Tee and shorts", "T-shirt et short")
+        case .none: return job.t("Без одежды", "None", "Aucun")
+        }
+    }
+
+    /// A row of cloth colours.
+    private func cloth(_ title: String, _ value: String, set: @escaping (String) -> Void) -> some View {
+        let colours = ["#FFFFFF", "#E9E2D7", "#1F1F24", "#2F3B52", "#3F5F7F", "#7A8B6F", "#B5533C", "#C9A26B", "#8C5A7A", "#6E6E73"]
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+            HStack(spacing: 5) {
+                ForEach(colours, id: \.self) { hex in
+                    Button { set(hex) } label: {
+                        Circle().fill(Color(nsColor: BlockingController.colour(hex))).frame(width: 17, height: 17)
+                            .overlay(Circle().stroke(Color.white, lineWidth: value.uppercased() == hex ? 2 : 0.5).opacity(value.uppercased() == hex ? 1 : 0.4))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 

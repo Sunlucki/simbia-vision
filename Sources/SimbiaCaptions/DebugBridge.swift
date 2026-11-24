@@ -209,7 +209,7 @@ import SimbiaCore
                 }
             case "who":                        // block who <#> hair|skin|model <value>
                 if let o = objects[safe: k], let v = words[safe: 4] {
-                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; case "pose": o.pose = BlockingScene.Pose(rawValue: v); default: break } }
+                    c.update(o.id) { o in switch words[safe: 3] { case "hair": o.hair = v == "none" ? "" : v; case "skin": o.skin = v; case "model": o.model = v; case "pose": o.pose = BlockingScene.Pose(rawValue: v); case "outfit": o.outfit = BlockingScene.Outfit(rawValue: v); case "top": o.top = "#" + v; case "bottom": o.bottom = "#" + v; default: break } }
                 }
             case "cam":
                 if let v = Double(words[safe: 3] ?? "") {

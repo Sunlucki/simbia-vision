@@ -46,7 +46,17 @@ enum GLTF {
     /// a person's other skin.
     @MainActor private static var pictures: [URL: NSImage] = [:]
 
-    @MainActor static func load(_ url: URL, picture: (String) -> URL? = { _ in nil }) -> SCNNode? {
+    /// A mesh as the file has it, for whoever paints on its picture: every corner's place (the model at rest), its place
+    /// on the picture (u right, v down, 0…1), the bone it mostly follows, and the triangles.
+    struct Surface {
+        let material: String
+        let positions: [Float]
+        let uvs: [Float]
+        let bones: [String]
+        let indices: [UInt32]
+    }
+
+    @MainActor static func load(_ url: URL, picture: (String) -> URL? = { _ in nil }, inspect: ((Surface) -> Void)? = nil) -> SCNNode? {
         guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         let folder = url.deletingLastPathComponent()
         let buffers: [Data] = file.buffers.map { b in b.uri.flatMap { try? Data(contentsOf: folder.appending(path: $0)) } ?? Data() }
@@ -120,6 +130,8 @@ enum GLTF {
             }
         }
 
+        let jointNames: [String] = file.skins?.first?.joints.map { file.nodes?[safe: $0]?.name ?? "" } ?? []
+
         func geometries(_ mesh: File.Mesh) -> [(geometry: SCNGeometry, weights: SCNGeometrySource?, bones: SCNGeometrySource?)] {
             var out: [(SCNGeometry, SCNGeometrySource?, SCNGeometrySource?)] = []
             for p in mesh.primitives where (p.mode ?? 4) == 4 {
@@ -140,6 +152,15 @@ enum GLTF {
                 let geometry = SCNGeometry(sources: sources, elements: [element])
                 geometry.materials = [material(p.material)]
                 var weights: SCNGeometrySource?, bones: SCNGeometrySource?
+                if let inspect, let uv = p.attributes["TEXCOORD_0"].flatMap({ floats($0, width: 2) }),
+                   let w = p.attributes["WEIGHTS_0"].flatMap({ floats($0, width: 4) }), let j = p.attributes["JOINTS_0"].flatMap(joints), w.count == j.count {
+                    // the bone with the most say over each corner
+                    let lead: [String] = (0..<(w.count / 4)).map { v in
+                        let k = (0..<4).max { w[v * 4 + $0] < w[v * 4 + $1] } ?? 0
+                        return jointNames[safe: Int(j[v * 4 + k])] ?? ""
+                    }
+                    inspect(Surface(material: file.materials?[safe: p.material ?? -1]?.name ?? "", positions: positions, uvs: uv, bones: lead, indices: list))
+                }
                 if let w = p.attributes["WEIGHTS_0"].flatMap({ floats($0, width: 4) }), let j = p.attributes["JOINTS_0"].flatMap(joints), w.count == j.count {
                     weights = SCNGeometrySource(data: Data(bytes: w, count: w.count * 4), semantic: .boneWeights, vectorCount: w.count / 4,
                                                 usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
