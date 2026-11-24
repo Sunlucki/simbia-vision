@@ -572,23 +572,52 @@ struct PipelineThumb: View {
 /// The take's image, whole, in the preview.
 struct PipelineImage: View {
     let url: URL
-    /// Fills the box's height (a wide picture's sides are cut); off = the whole picture inside the box.
+    /// Fills the box's height (a wide picture's sides are cut, and it follows the pointer left and right so every part
+    /// of it can be seen); off = the whole picture inside the box.
     var fill = false
     /// Told the picture's proportions (width / height) once it is read.
     var onAspect: ((CGFloat) -> Void)?
     @State private var image: NSImage?
+    /// Where the pointer is across the box, 0…1 (0.5 = the middle, and nothing under the pointer).
+    @State private var look: CGFloat = 0.5
 
     var body: some View {
-        Color.clear
-            .overlay { if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit) } }
-            .clipped()
-            .task(id: url) {
-                let found = await PipelinePictures.large(url)
-                if Task.isCancelled { return }
-                image = found
-                if let found, found.size.height > 0 { onAspect?(found.size.width / found.size.height) }
+        GeometryReader { proxy in
+            let box = proxy.size
+            if let image, image.size.height > 0 {
+                if fill {
+                    // as tall as the box; what is wider than it slides under the pointer
+                    let width = max(box.width, box.height * image.size.width / image.size.height)
+                    Image(nsImage: image).resizable()
+                        .frame(width: width, height: max(box.height, width * image.size.height / image.size.width))
+                        .offset(x: (0.5 - look) * (width - box.width))
+                        .frame(width: box.width, height: box.height)
+                        .clipped()
+                        .animation(.interactiveSpring(response: 0.28, dampingFraction: 0.86), value: look)
+                } else {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(width: box.width, height: box.height)
+                }
             }
+        }
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            guard fill else { return }
+            switch phase {
+            case .active(let point): look = min(1, max(0, point.x / max(1, lastWidth)))
+            case .ended: look = 0.5
+            }
+        }
+        .background(GeometryReader { proxy in Color.clear.onAppear { lastWidth = proxy.size.width }.onChange(of: proxy.size.width) { _, w in lastWidth = w } })
+        .task(id: url) {
+            look = 0.5
+            let found = await PipelinePictures.large(url)
+            if Task.isCancelled { return }
+            image = found
+            if let found, found.size.height > 0 { onAspect?(found.size.width / found.size.height) }
+        }
     }
+
+    @State private var lastWidth: CGFloat = 1
 }
 
 // MARK: - The whole window
