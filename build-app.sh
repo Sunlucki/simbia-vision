@@ -1,13 +1,13 @@
 #!/bin/zsh
 set -euo pipefail
 swift build -c release
-# The app is Simbia Vision (Simbia Captions before). Its bundle id and its folder in Application Support keep the old
-# name, so the settings, the logs and the disk access granted to it carry over.
+# The app is Simbia Vision (Simbia Captions before). Only its bundle id keeps the old name, so the settings and the
+# disk access granted to it carry over; its folders in the Library are moved to the new name by the app (AppData).
 APP_DIR="../Simbia Vision.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
-cp .build/release/SimbiaCaptions "$APP_DIR/Contents/MacOS/SimbiaCaptions"
+cp .build/release/SimbiaVision "$APP_DIR/Contents/MacOS/SimbiaVision"
 # the engine inside the app too: a new workspace's .mcp.json points Claude at it
 cp .build/release/simbia "$APP_DIR/Contents/MacOS/simbia"
 cp Assets/AppIcon.png "$APP_DIR/Contents/Resources/AppIcon.png"
@@ -27,7 +27,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>SimbiaCaptions</string>
+<key>CFBundleExecutable</key><string>SimbiaVision</string>
 <key>CFBundleIdentifier</key><string>local.simbia.captions</string>
 <key>CFBundleName</key><string>Simbia Vision</string>
 <key>CFBundleDisplayName</key><string>Simbia Vision</string>

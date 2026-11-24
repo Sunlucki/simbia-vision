@@ -1,4 +1,4 @@
-# Simbia Captions — возможности
+# Simbia Vision — возможности
 
 [English](FEATURES.md)
 

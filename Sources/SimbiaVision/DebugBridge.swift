@@ -6,7 +6,7 @@ import Foundation
 import SimbiaCore
 
 /// Test hook for working on the app without screen access: with SIMBIA_DEBUG set
-/// (`open --env SIMBIA_DEBUG=1 -a "Simbia Captions" …`) the app reads commands from
+/// (`open --env SIMBIA_DEBUG=1 -a "Simbia Vision" …`) the app reads commands from
 /// Portable/Logs/debug-command.txt, runs them, deletes the file and logs what happened.
 ///
 ///   snapshot <png path>        the window as the user sees it (the video layer may come out black)

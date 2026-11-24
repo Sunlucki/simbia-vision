@@ -479,7 +479,7 @@ extension Job {
     }
 
     /// A transcribed video gets its project file at once, so nothing done to it is lost on quitting:
-    /// Application Support/Simbia Captions/Projects (it shows under Projects › Recent). Opening the
+    /// Application Support/Simbia Vision/Projects (it shows under Projects › Recent). Opening the
     /// same video again continues it.
     func autosaveVideoProject() {
         guard projectURL == nil, video != nil else { return }
@@ -501,8 +501,7 @@ extension Job {
             try? FileManager.default.createDirectory(at: workspace.projects, withIntermediateDirectories: true)
             return workspace.projects.appending(path: video.deletingPathExtension().lastPathComponent + "." + Project.fileExtension)
         }
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Simbia Captions/Projects", directoryHint: .isDirectory)
+        let folder = AppData.support.appending(path: "Projects", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var hash: UInt32 = 2_166_136_261                                     // FNV-1a: the same on every launch
         for byte in video.standardizedFileURL.path.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }

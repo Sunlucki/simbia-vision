@@ -70,7 +70,7 @@ public enum VoiceRender {
     }
 
     static var cache: URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "SimbiaCaptions/voice", directoryHint: .isDirectory)
+        let dir = AppData.caches.appending(path: "voice", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

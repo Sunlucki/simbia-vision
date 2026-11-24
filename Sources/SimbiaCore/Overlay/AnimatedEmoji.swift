@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 import ImageIO
 
-/// Animated emoji packs: Application Support/Simbia Captions/Emoji/<pack>/<code points>.webp|.gif|.png (looping; png = APNG), plus the
+/// Animated emoji packs: Application Support/Simbia Vision/Emoji/<pack>/<code points>.webp|.gif|.png (looping; png = APNG), plus the
 /// pack's index.json (code points, emoji, name, category) for the picker. 😴 is 1f634.webp, 😮‍💨 1f62e_200d_1f4a8.webp.
 /// An emoji the pack lacks is drawn as the still glyph. SIMBIA_EMOJI_DIR points the packs elsewhere (tests).
 public enum AnimatedEmoji {
@@ -25,8 +25,7 @@ public enum AnimatedEmoji {
 
     public static let root: URL = {
         if let dir = ProcessInfo.processInfo.environment["SIMBIA_EMOJI_DIR"] { return URL(fileURLWithPath: dir) }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Simbia Captions/Emoji")
+        return AppData.support.appendingPathComponent("Emoji")
     }()
 
     /// The packs there are (folders with an index.json), "noto" first.

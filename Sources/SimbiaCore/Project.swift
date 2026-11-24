@@ -26,7 +26,7 @@ public struct Project: Codable, Equatable, Sendable {
     public var overlays: [OverlayClip] = []
     public var captions = CaptionTrack()
     public var titles: [TitleItem] = []
-    /// Which animated emoji set plays the titles' emoji: a folder in Application Support/Simbia Captions/Emoji
+    /// Which animated emoji set plays the titles' emoji: a folder in Application Support/Simbia Vision/Emoji
     /// ("noto" — Google, CC BY 4.0; "telegram" — personal use only). nil = "noto".
     public var emojiPack: String?
     /// The colour style over every shot. nil = none.

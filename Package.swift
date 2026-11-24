@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "SimbiaCaptions",
+    name: "SimbiaVision",
     platforms: [.macOS("26.0")],
     products: [
-        .executable(name: "SimbiaCaptions", targets: ["SimbiaCaptions"]),
+        .executable(name: "SimbiaVision", targets: ["SimbiaVision"]),
         .executable(name: "simbia", targets: ["simbia"]),
     ],
     targets: [
         // Project file, composition and the caption/title renderer — shared by the app and the CLI,
         // so a frame Claude renders headlessly is the frame the app shows.
         .target(name: "SimbiaCore", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "SimbiaCaptions", dependencies: ["SimbiaCore"]),
+        .executableTarget(name: "SimbiaVision", dependencies: ["SimbiaCore"]),
         .executableTarget(name: "simbia", dependencies: ["SimbiaCore"],
                           swiftSettings: [.swiftLanguageMode(.v5)]),
         // `swift test`: the renderer's own checks (captions, motion blur across cuts, overlay videos, memory)

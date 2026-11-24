@@ -5,7 +5,7 @@ import SimbiaCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@main struct SimbiaCaptionsApp: App {
+@main struct SimbiaVisionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     /// One project, one Job. Work/ and captions.ass are fixed paths shared by the whole app,
@@ -106,14 +106,11 @@ import UniformTypeIdentifiers
 }
 
 /// Where the app keeps its Work and Logs folders: beside the app in the Portable folder, as it always was; an app
-/// installed anywhere else (/Applications) keeps them in ~/Library/Application Support/Simbia Captions instead.
+/// installed anywhere else (/Applications) keeps them in ~/Library/Application Support/Simbia Vision instead.
 let appDataRoot: URL = {
     let beside = Bundle.main.bundleURL.deletingLastPathComponent()
     if beside.lastPathComponent == "Portable" { return beside }
-    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appending(path: "Simbia Captions", directoryHint: .isDirectory)
-    try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-    return support
+    return AppData.support
 }()
 
 func clearWork() {

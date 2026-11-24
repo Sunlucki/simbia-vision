@@ -58,7 +58,7 @@ struct SocialFrame: View {
             .position(x: f.maxX - 34 * s, y: f.minY + 505 * s)
 
             VStack(alignment: .leading, spacing: 7 * s) {
-                label("@simbia.captions", size: 15 * s, weight: .semibold)
+                label("@simbia.vision", size: 15 * s, weight: .semibold)
                 label(tr("Смотри до конца 👀 #reels #edit", "Watch till the end 👀 #reels #edit", "Regarde jusqu’à la fin 👀 #reels #edit"), size: 13 * s)
                 HStack(spacing: 5 * s) {
                     glyph("music.note", 11 * s)
@@ -107,7 +107,7 @@ struct SocialFrame: View {
                 HStack(spacing: 8 * s) {
                     Circle().stroke(Color.white.opacity(0.75), lineWidth: 1.5 * s)
                         .frame(width: 28 * s, height: 28 * s)
-                    label("simbia.captions", size: 14 * s, weight: .semibold)
+                    label("simbia.vision", size: 14 * s, weight: .semibold)
                     RoundedRectangle(cornerRadius: 4 * s)
                         .stroke(Color.white.opacity(0.7), lineWidth: 1 * s)
                         .frame(width: 68 * s, height: 24 * s)

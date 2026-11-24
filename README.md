@@ -1,4 +1,4 @@
-# Simbia Captions
+# Simbia Vision
 
 A native macOS editor for vertical UGC video ads: captions with animated styles, titles, shots on a multi-track
 timeline, colour, lipstick and keying, sound, and export — plus `simbia`, the same engine as a command-line tool
@@ -6,8 +6,8 @@ for scripts and AI assistants. Interface in English, Russian and French.
 
 - **What it does:** [docs/FEATURES.md](docs/FEATURES.md) (English) · [docs/FEATURES.ru.md](docs/FEATURES.ru.md) (Russian)
 - **Requirements:** macOS 26, Xcode 26 / Swift 6 toolchain; `ffmpeg` (Homebrew) for audio analysis and some exports.
-- **Build:** `./build-app.sh` → `../Simbia Captions.app` and `../bin/simbia`. `swift build` alone to check that it compiles.
-- **Brand settings stay on your machine:** `~/Library/Application Support/Simbia Captions/Brand.json`, e.g.
+- **Build:** `./build-app.sh` → `../Simbia Vision.app` and `../bin/simbia`. `swift build` alone to check that it compiles.
+- **Brand settings stay on your machine:** `~/Library/Application Support/Simbia Vision/Brand.json`, e.g.
   `{"name": "Acme", "key": "acme", "houseMusic": "House bed.wav"}` (the dictionary's first word, the product's name in
   the footage index's tags, the music level a new bed is matched to). Brand pictures go in `Assets/Brand/`, which git ignores.
 
@@ -24,7 +24,7 @@ Code finds `.mcp.json` and gets the Simbia tools from `simbia mcp`: `workspace_i
 `fix_project`, `frames` (pictures Claude can look at), `export_project`, `journal`, `suggest_footage`, `words`,
 `captions_from_voice` (captions from the voice clips, or the exact script timed by the voice; also `simbia captions`).
 For Claude Desktop add the same server to its config: `{"mcpServers": {"simbia": {"command":
-"/Applications/Simbia Captions.app/Contents/MacOS/simbia", "args": ["mcp"]}}}`.
+"/Applications/Simbia Vision.app/Contents/MacOS/simbia", "args": ["mcp"]}}}`.
 
 ## Contributing
 
@@ -38,7 +38,7 @@ The developer notes below are in Russian (architecture, the `.simbia` format, th
 
 ---
 
-# Simbia Captions — исходники
+# Simbia Vision — исходники
 
 > **Что умеет программа:** [список всех функций](docs/FEATURES.ru.md) · [Features (English)](docs/FEATURES.md)
 >
@@ -50,7 +50,7 @@ SwiftPM-пакет: приложение, общее ядро и консоль�
 ./build-app.sh
 ```
 
-Скрипт собирает релизную конфигурацию и складывает `../Simbia Captions.app`
+Скрипт собирает релизную конфигурацию и складывает `../Simbia Vision.app`
 вместе с ресурсами (иконка, `LogoWhite.mov`, `LogoWhiteLoop.mov`, шрифты `Fonts/`,
 и `Brand/` — если он есть на этой машине: в репозиторий не входит), кладёт консольный `simbia` в `../bin/simbia` и регистрирует
 тип документа `.simbia`, чтобы проект открывался двойным кликом и через `open`.
@@ -60,7 +60,7 @@ SwiftPM-пакет: приложение, общее ядро и консоль�
 | Цель | Что это |
 |---|---|
 | `SimbiaCore` | Проект `.simbia`, монтаж на AVFoundation, нативный движок субтитров и заголовков, экспорт |
-| `SimbiaCaptions` | Приложение (SwiftUI) |
+| `SimbiaVision` | Приложение (SwiftUI) |
 | `simbia` | Ядро без окна — для Claude и скриптов |
 
 ## Проект `.simbia` и синхронизация с Claude
@@ -85,7 +85,7 @@ SwiftPM-пакет: приложение, общее ядро и консоль�
 из той же папки и недавние) открывает его в этом же окне. Сохраняется всё и сразу: правка
 записывается через 0,3 с, при переключении на другую программу, перед открытием другого
 проекта и при выходе (недописанный текст в поле сначала фиксируется). Видео без файла проекта
-после распознавания само становится проектом в `~/Library/Application Support/Simbia Captions/Projects`
+после распознавания само становится проектом в `~/Library/Application Support/Simbia Vision/Projects`
 (есть в «Недавних»); повторное открытие того же видео продолжает его, а не распознаёт заново.
 
 Субтитр (`chunk`) может нести `"paragraph": true` — начало абзаца, и `"emphasis": true` —
@@ -154,7 +154,7 @@ stage px (1080 по ширине, y вниз), `rotation` — поворот в 
 ```
 
 Звук другой скорости играется с тем же тоном: кусок исходника один раз растягивается
-`AVAudioUnitTimePitch` офлайн в кэш `~/Library/Caches/SimbiaCaptions/speed` и кладётся в микс как есть
+`AVAudioUnitTimePitch` офлайн в кэш `~/Library/Caches/SimbiaVision/speed` и кладётся в микс как есть
 (`Sources/SimbiaCore/SpeedRender.swift`; растяжение звука средствами самой композиции иногда давало
 тихий клип, обрыв микса или зависание). Не хватает исходника — картинка растягивается до конца шота
 (медленнее заданного), звук кончается раньше. В окне шота — «Скорость»: ползунок ×0.25…×4, ×1/×1.5/×2/×3
@@ -177,7 +177,7 @@ stage px (1080 по ширине, y вниз), `rotation` — поворот в 
 Щелчок по названию дорожки «Музыка» (или «Другой трек…» в окне музыкального клипа) открывает на всё окно треки из
 `_ASSETS/MUSIC` над проектом, со всеми подпапками (`MusicLibrary.swift`, `MusicLibraryView.swift`): слева папки,
 справа карточки — название, папка, длина, волна, громкость (LUFS всего файла, ffmpeg `ebur128`, как в
-`_SCRATCH/music1111/music.py`; считается один раз на файл, кэш `~/Library/Caches/SimbiaCaptions/music.json`) и где трек
+`_SCRATCH/music1111/music.py`; считается один раз на файл, кэш `~/Library/Caches/SimbiaVision/music.json`) и где трек
 уже стоит музыкой в проектах этой папки («свободен» / «в 504, 517»; «Сначала свободные» поднимает неиспользованные).
 Клик — послушать (плеер монтажа встаёт на паузу), двойной клик или «Поставить» — заменить: у каждого клипа с `role`
 music меняются `src` и `label`, остаются `start`, `in`, `duration`, затухания и `duck`, а `gain` подгоняется к прежней
@@ -212,7 +212,7 @@ music меняются `src` и `label`, остаются `start`, `in`, `durati
 
 Стили 11 и 12 «Обычные» (Plain, одна строка / две строки) — только в программе, без web-версии: белый Montserrat 800 с тонкой тёмной обводкой и мягкой тенью, фраза появляется целиком (лёгкое проявление 0,12 с), выделенное слово просто в 1,22 раза крупнее. В Highlighter (2 и 7) выделенное слово с 2026-10-13 белое с той же обводкой, что и остальные (web-версии обновлены так же).
 Во вкладке «Субтитры» над карточками — настройки для всего ролика и любого стиля: «ВСЕ ЗАГЛАВНЫЕ», «Курсив» (у прямых шрифтов наклон 12°), «Акцентные слова» (выключено — все слова одинаковые) и для стилей 11/12 — «Появление»: Pop (как субтитры прежних роликов: 70% → 104% → 100% с уходящим размытием за 0,2 с), По словам, Снизу, Плавно. В `.simbia` это `captions.uppercase`, `captions.italic`, `captions.accents: false`, `captions.entrance` (пишутся, только когда заданы). Карточки стилей показывают эти настройки; у «Классики» заглавные и курсив — её собственные (`look`). Картинки слов кэшируются с этими настройками в ключе (`CaptionOptions.look`), иначе после переключения превью показывало бы прежние.
-Заголовки T6 «Текст» (белые заглавные Montserrat 800 с подстрочником, как «7 REASONS» / «#1 REASON» прежних роликов) и T7 «Плашка» (чёрные заглавные на белой таблетке, как «BUY 1 GET 1 FREE») появляются «попом» и уходят затуханием 0,3 с; «|» — новая строка. Эмодзи в заголовках рисуются цветными (как есть, без заливки); строка из одних эмодзи в T7 идёт крупнее и без таблетки — например «😴|1. Toning it down» ставит эмодзи над плашкой, как в референсе VSL «3 things». Анимированные эмодзи на заголовке (`stickers` в TitleItem: emoji, x, y от центра кадра, size, rotation): в окне заголовка блок «Эмодзи» — паки Noto / Telegram (`emojiPack` проекта; лежат в Application Support/Simbia Captions/Emoji/<пак>/<коды>.webp|gif|png + index.json, можно ссылкой на папку библиотеки), «+ Эмодзи» — сетка всех эмодзи пака с поиском, размер и поворот выбранного; на видео эмодзи тянется мышью, кружок в углу вращает и масштабирует (⌘ — без прилипания к 0/90°), двойной клик — на место, ⌫ — удалить. Эмодзи, которого нет в паке, рисуется обычным.
+Заголовки T6 «Текст» (белые заглавные Montserrat 800 с подстрочником, как «7 REASONS» / «#1 REASON» прежних роликов) и T7 «Плашка» (чёрные заглавные на белой таблетке, как «BUY 1 GET 1 FREE») появляются «попом» и уходят затуханием 0,3 с; «|» — новая строка. Эмодзи в заголовках рисуются цветными (как есть, без заливки); строка из одних эмодзи в T7 идёт крупнее и без таблетки — например «😴|1. Toning it down» ставит эмодзи над плашкой, как в референсе VSL «3 things». Анимированные эмодзи на заголовке (`stickers` в TitleItem: emoji, x, y от центра кадра, size, rotation): в окне заголовка блок «Эмодзи» — паки Noto / Telegram (`emojiPack` проекта; лежат в Application Support/Simbia Vision/Emoji/<пак>/<коды>.webp|gif|png + index.json, можно ссылкой на папку библиотеки), «+ Эмодзи» — сетка всех эмодзи пака с поиском, размер и поворот выбранного; на видео эмодзи тянется мышью, кружок в углу вращает и масштабирует (⌘ — без прилипания к 0/90°), двойной клик — на место, ⌫ — удалить. Эмодзи, которого нет в паке, рисуется обычным.
 T8 — карточка отзыва Trustpilot, как в моушн-ките прежних роликов (×1,2; Inter): фото, имя, дата, пять зелёных звёзд, текст до 5 строк с «…», See more, Company replied, Useful/Share. Влетает сбоку снизу с поворотом и размытием (0,45 с), звёзды выскакивают по одной, медленный наезд, затухание 0,3 с; низ карточки не заходит на субтитры. В `.simbia`: `text` — отзыв, `kicker` — «имя|дата», `image` — путь к фото (нет — инициалы на пастельном круге). T9 «Коллаж отзывов» (сцена comments кита: до 4 карточек 640 px веером, влетают через 0,42 с, общий наезд 5%) и T10 «Слайдер отзывов» (сцена reviews_carousel: белая панель «Reviews shaping this summary», карточки одной высоты, сдвиг на карточку каждые 0,9 с после нажатия стрелки) — `reviews` в `.simbia` (фото полными путями). На таймлайне всё это и сцены кита (`overlays`, PNG-кадры 30 к/с) — на дорожке «Графика»: блоки двигаются, ⌫ удаляет; у сцены кита правый край тянется (и «Длина» ±0,5 с в её окне, «Длина сцены» — вернуть свою): `duration` в `overlays` — сцена появляется как сделана, стоит на последнем полном кадре сколько нужно и уходит своим затуханием (короче — затухание раньше; кадр ожидания — последний не ниже 97 % непрозрачности, `MotionLibrary.holdFrame`); без `duration` — ровно как раньше; щелчок по заголовку, графике или сцене открывает окно настроек над таймлайном (в правой панели настроек нет — так хочет Богдан). Во вкладке «Графика»: кнопки «Коллаж отзывов» / «Слайдер отзывов», лента «Сцены из кита» (папка `RENDER_KIT/motion/frames` — откуда сцены проекта или над проектом) и список отзывов; при выбранном коллаже/слайдере щелчок по отзыву добавляет или убирает его. Карточка T8 добавляется из того же списка: список отзывов из `_ASSETS/TRUSTPILOT/reviews.json` (фото в `av/`; ищется над проектом, рядом с индексом клипов или в выбранной папке), клик — карточка на 4,5 с у плейхеда (или замена отзыва на выбранной), «Свой отзыв» — пустая карточка; в её настройках имя, дата, фото из `av/` и «В библиотеку» (дописывает reviews.json).
 
 
@@ -273,7 +273,7 @@ simbia audio   <project.simbia> <out.wav>               микс до норма
   8 дБ выше шума). Субтитр, появившийся в тишине, переносится туда, где голос начинается (Whisper
   растягивает слово на паузу перед ним); конец — через 0,3 с после голоса, если дальше пауза или
   тишина длиннее 0,9 с. Край на склейке остаётся на ней, если голос не дальше 4 кадров.
-- `Glossary.swift` — `~/Library/Application Support/Simbia Captions/Glossary.txt` (по слову в строке,
+- `Glossary.swift` — `~/Library/Application Support/Simbia Vision/Glossary.txt` (по слову в строке,
   без файла — имя бренда из `Brand.json`): подсказка whisper (`--prompt … --carry-initial-prompt`) и исправление
   похожих слов (расстояние правки ≤ 2, притяжательное 's сохраняется).
 - `Pauses.swift` — паузы ищутся по звуку голоса; вырезание: кадр говорящего и голос — встык с
@@ -282,7 +282,7 @@ simbia audio   <project.simbia> <out.wav>               микс до норма
   сетке 24×24 и гистограмма); склейка — скачок на одном кадре (сетка ≥ 0,12 и в 2,5 раза больше соседних
   кадров, гистограмма ≥ 0,2), плавная смена света — нет. Смотрятся только куски, которые показывают шоты
   (кроме кадра говорящего — его склейки свои), по четыре сразу; найденное хранится в
-  `~/Library/Caches/Simbia Captions/source-cuts.json`. Если в куске есть склейка, клип просматривается
+  `~/Library/Caches/Simbia Vision/source-cuts.json`. Если в куске есть склейка, клип просматривается
   целиком, и «Склейка внутри шота» сдвигает начало на ближайший чистый участок нужной длины; если такого
   нет — исправления нет, замечание просит заменить клип.
 - `Footage.swift` — индекс библиотеки (`_ASSETS/_index/clips/*.json`, `usage.json`): слова → теги
@@ -293,7 +293,7 @@ simbia audio   <project.simbia> <out.wav>               микс до норма
 
 ## Отладка без доступа к экрану
 
-С `SIMBIA_DEBUG=1` (`open -g --env SIMBIA_DEBUG=1 -a "Simbia Captions" …` — `-g`, чтобы окно
+С `SIMBIA_DEBUG=1` (`open -g --env SIMBIA_DEBUG=1 -a "Simbia Vision" …` — `-g`, чтобы окно
 не выходило на передний план) программа читает команды из `Portable/Logs/debug-command.txt`:
 `snapshot`, `videoframe`, `seek`, `play`, `pause`, `wait`, `open`, `select`, `range`, `add`,
 `selectall`, `collapse`, `selpara`, `join`, `splitword`, `splitplay`, `para`, `delete`, `tools`,
@@ -355,7 +355,7 @@ S — разрезать субтитр под курсором воспроиз
 
 | Файл | Назначение |
 |---|---|
-| `SimbiaCaptionsApp.swift` | Точка входа, меню, модель `Job`: состояние, отмена, конвейер, экспорт, разбор SRT |
+| `SimbiaVisionApp.swift` | Точка входа, меню, модель `Job`: состояние, отмена, конвейер, экспорт, разбор SRT |
 | `ProjectSync.swift` | Открытие/сохранение `.simbia`, слежение за файлом, композиция плеера, экспорт проекта |
 | `Editing.swift` | Правки: акценты слов, тайминги, разделить/объединить/удалить, выделение, абзацы, заголовки, шоты (rolling edit, магнит к долям) |
 | `Workspace.swift` | Окно: видео, шапка с индикатором синхронизации, клавиши |

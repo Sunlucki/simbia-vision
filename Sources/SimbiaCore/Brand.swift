@@ -1,7 +1,7 @@
 import Foundation
 
 /// The brand a workspace works for: its `brand` in `simbia-workspace.json`. Outside a workspace, the machine's
-/// ~/Library/Application Support/Simbia Captions/Brand.json, e.g. `{"name": "Acme", "key": "acme"}`.
+/// ~/Library/Application Support/Simbia Vision/Brand.json, e.g. `{"name": "Acme", "key": "acme"}`.
 public struct Brand: Codable, Equatable, Sendable {
     /// Spelt this way in every caption (the dictionary's first word); "" = none.
     public var name = ""
@@ -25,8 +25,7 @@ public struct Brand: Codable, Equatable, Sendable {
 
     /// The machine's own, for projects outside any workspace.
     public static let machine: Brand = {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Simbia Captions/Brand.json")
+        let url = AppData.support.appending(path: "Brand.json")
         guard let data = try? Data(contentsOf: url), let brand = try? JSONDecoder().decode(Brand.self, from: data) else { return Brand() }
         return brand
     }()

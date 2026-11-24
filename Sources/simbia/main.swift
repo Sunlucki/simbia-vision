@@ -420,7 +420,7 @@ case "captions":                                   // captions from the voice cl
     }
     let glossary = Glossary.load(near: url)
     let locale = option("--locale").first.map { Locale(identifier: $0) } ?? Locale(identifier: "en-US")
-    let work = FileManager.default.temporaryDirectory.appending(path: "simbia-captions-\(ProcessInfo.processInfo.processIdentifier)")
+    let work = FileManager.default.temporaryDirectory.appending(path: "simbia-vision-\(ProcessInfo.processInfo.processIdentifier)")
     defer { try? FileManager.default.removeItem(at: work) }
     var heard: [[ChunkWord]] = [], spans: [ClosedRange<Double>] = []
     do {
