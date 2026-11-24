@@ -248,29 +248,17 @@ struct PipelineGrid: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                if stage == .mood {
-                    // a moodboard is looked at take by take: the scenes are the row to switch between, and the picked
-                    // scene's takes fill the grid, all at once
-                    scenes(items)
-                    if let item = job.selectedPipelineItem {
-                        let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
-                                ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
-                            }
-                            .padding(.bottom, 8)
+                // every stage is looked at take by take: its items (scenes, people, clips…) are the row to switch between, in
+                // the order of the story, and the picked one's takes fill the grid, all at once
+                scenes(items)
+                if let item = job.selectedPipelineItem {
+                    let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
+                            ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
                         }
+                        .padding(.bottom, 8)
                     }
-                } else {
-                if let item = job.selectedPipelineItem, item.takes.count > 1 { takes(item) }
-                // in the order of the story: the start top left, the end bottom right
-                let wide = items.filter { (aspects[$0.id] ?? 0) > 1.15 }.count * 2 > items.count
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
-                        ForEach(items) { item in card(item, box: wide ? 16.0 / 9 : 9.0 / 16) }
-                    }
-                    .padding(.bottom, 8)
-                }
                 }
             }
         }
@@ -316,12 +304,11 @@ struct PipelineGrid: View {
         }
     }
 
-    /// The moodboard's scenes in a row, in the order of the story: the picked one's takes are in the grid under it.
+    /// The stage's items in a row, in the order of the story: the picked one's takes are in the grid under it.
     private func scenes(_ items: [Pipeline.Item]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Text(job.t("Сцены", "Scenes", "Scènes")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
-                ForEach(items) { item in
+                                ForEach(items) { item in
                     let on = job.pipelineItem == item.id
                     let mark = job.board?.mark(item)
                     let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
@@ -334,7 +321,8 @@ struct PipelineGrid: View {
                                     if let scene = item.scene { Text(scene).font(.system(size: 11, weight: .bold)).opacity(0.6) }
                                     Text(item.label).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
                                 }
-                                Text(job.t("дублей: \(item.takes.count)", "\(item.takes.count) take(s)", "\(item.takes.count) prise(s)")).font(.system(size: 10.5)).opacity(0.6)
+                                Text(job.t("дублей: \(item.takes.count)", "\(item.takes.count) take(s)", "\(item.takes.count) prise(s)") + (item.version > 1 ? " · v\(item.version)" : ""))
+                                    .font(.system(size: 10.5)).opacity(0.6)
                             }
                             if let mark {
                                 Image(systemName: mark.mark.icon).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
@@ -355,7 +343,7 @@ struct PipelineGrid: View {
         }
     }
 
-    /// One take of the picked scene as a card of the moodboard's grid: the one in the preview is outlined, the session's
+    /// One take of the picked scene as a card of the grid: the one in the preview is outlined, the session's
     /// pick starred, the one the person marked carries the mark.
     private func takeCard(_ item: Pipeline.Item, _ take: Pipeline.Take, _ index: Int, box: CGFloat) -> some View {
         let on = take.id == job.pipelineTake
@@ -383,73 +371,6 @@ struct PipelineGrid: View {
                             .help(job.t("Этот дубль советует сессия", "The session recommends this take", "La session recommande cette prise"))
                     }
                 }
-            }
-            .padding(8)
-            .background(on ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(on ? Color.white.opacity(0.85) : Theme.rowStroke, lineWidth: on ? 2 : 1))
-        }
-        .buttonStyle(BouncyButtonStyle())
-    }
-
-    /// The picked item's takes: the one shown in the preview, Claude's pick starred.
-    private func takes(_ item: Pipeline.Item) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Text(job.t("Дубли", "Takes", "Prises")).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
-                ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in
-                    let on = take.id == job.pipelineTake
-                    Button { job.select(item, take: take.id) } label: {
-                        HStack(spacing: 6) {
-                            PipelineThumb(url: job.board?.url(take), kind: item.kind)
-                                .frame(width: 30, height: 40).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            Text(take.label ?? "\(k + 1)").font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                            if item.pick == take.id { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3)) }
-                        }
-                        .padding(.leading, 4).padding(.trailing, 10).frame(height: 48)
-                        .foregroundStyle(on ? Color.black : Theme.text)
-                        .background(on ? Color.white : Theme.rowFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(on ? .clear : Theme.rowStroke, lineWidth: 1))
-                    }
-                    .buttonStyle(BouncyButtonStyle())
-                    .help(item.pick == take.id ? job.t("Этот дубль советует сессия", "The session recommends this take", "La session recommande cette prise") : "")
-                }
-            }
-        }
-    }
-
-    /// `box`: the one frame every picture of the stage is shown in (16:9 for horizontal stages, 9:16 for vertical ones), so
-    /// the rows of the grid are even.
-    private func card(_ item: Pipeline.Item, box: CGFloat) -> some View {
-        let on = job.pipelineItem == item.id
-        let mark = job.board?.mark(item)
-        let shown = item.takes.first { $0.id == (mark?.take ?? item.pick) } ?? item.takes.first
-        return Button { job.select(item) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Color.clear.aspectRatio(box, contentMode: .fit)
-                    .overlay {
-                        PipelineThumb(url: shown.flatMap { job.board?.url($0) }, kind: item.kind) { aspect in
-                            if aspects[item.id] != aspect { aspects[item.id] = aspect }
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        if let mark {
-                            Image(systemName: mark.mark.icon).font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
-                                .frame(width: 24, height: 24).background(mark.mark.tint, in: Circle()).padding(6)
-                        }
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if item.version > 1 {
-                            Text("v\(item.version)").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
-                                .padding(.horizontal, 6).frame(height: 18).background(Color.black.opacity(0.6), in: Capsule()).padding(6)
-                        }
-                    }
-                HStack(spacing: 5) {
-                    if let scene = item.scene { Text(scene).font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.muted) }
-                    Text(item.label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                }
-                Text(mark.map { $0.note.isEmpty ? $0.mark.title(job) : $0.note } ?? job.t("ждёт тебя", "waiting for you", "en attente"))
-                    .font(.system(size: 11.5)).foregroundStyle(mark?.mark.tint ?? Color(red: 1, green: 0.74, blue: 0.25)).lineLimit(1)
             }
             .padding(8)
             .background(on ? Color.white.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
