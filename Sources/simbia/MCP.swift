@@ -103,7 +103,8 @@ enum MCPServer {
                                             "kind": ["type": "string", "enum": ["image", "video", "audio"]],
                                             "takes": ["type": "array", "items": ["type": "object", "properties": [
                                                 "id": ["type": "string"], "path": ["type": "string", "description": "absolute, or from the workspace's folder"],
-                                                "label": ["type": "string"]], "required": ["id", "path"]]],
+                                                "label": ["type": "string"],
+                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none)"]], "required": ["id", "path"]]],
                                             "pick": ["type": "string", "description": "the take you recommend"],
                                             "note": ["type": "string", "description": "what changed in this version, plain words"],
                                             "about": ["type": "string", "description": "who or what this is, a line or two, shown under the row of cards — always for the cast (age, looks, manner) and the moodboard (the place, the light, the mood)"],

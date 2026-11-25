@@ -264,10 +264,16 @@ struct PipelineGrid: View {
                 scenes(items)
                 if let item = job.selectedPipelineItem { about(item, among: items, always: stage == .cast || stage == .mood, scene: stage != .cast) }
                 if let item = job.selectedPipelineItem {
-                    let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
+                    // the card's tabs (a character's faces and sheets, a location's place and sheets); the one on show is
+                    // the tab of the take in the preview
+                    let tabs = Self.tabs(of: item)
+                    let tab = item.takes.first { $0.id == job.pipelineTake }?.tab ?? tabs.first ?? ""
+                    let shown = item.takes.filter { $0.tab == tab }
+                    if tabs.count > 1 { tabRow(item, tabs, tab, stage) }
+                    let wide = shown.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > shown.count
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
-                            ForEach(Array(item.takes.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
                         }
                         .padding(.bottom, 8)
                     }
@@ -373,6 +379,48 @@ struct PipelineGrid: View {
         Button { job.markPipeline(.good, on: item, take: take) } label: { Label(job.t("Нравится", "Like", "J’aime"), systemImage: Pipeline.Verdict.good.icon) }
         Button { job.markPipeline(.fix, on: item, take: take) } label: { Label(job.t("Редакция…", "Edit…", "À corriger…"), systemImage: Pipeline.Verdict.fix.icon) }
         Button(role: .destructive) { job.markPipeline(.reject, on: item, take: take) } label: { Label(job.t("Удалить", "Reject", "Rejeter"), systemImage: Pipeline.Verdict.reject.icon) }
+    }
+
+    /// A card's tabs in the order its takes come in.
+    static func tabs(of item: Pipeline.Item) -> [String] {
+        var out: [String] = []
+        for take in item.takes where !out.contains(take.tab) { out.append(take.tab) }
+        return out
+    }
+
+    /// The tabs of the picked card, under what is said about it: a click shows that tab's takes (and its first take in
+    /// the preview).
+    private func tabRow(_ item: Pipeline.Item, _ tabs: [String], _ current: String, _ stage: Pipeline.Stage) -> some View {
+        HStack(spacing: 6) {
+            ForEach(tabs, id: \.self) { tab in
+                let on = tab == current
+                let count = item.takes.filter { $0.tab == tab }.count
+                Button {
+                    let mine = item.takes.filter { $0.tab == tab }
+                    // the take the person marked or the session recommends, when it is on this tab
+                    let chosen = [job.board?.mark(item)?.take, item.pick].compactMap { $0 }.first { id in mine.contains { $0.id == id } }
+                    if let take = chosen ?? mine.first?.id { job.select(item, take: take) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(tabName(tab, stage)).font(.system(size: 12.5, weight: .semibold))
+                        Text("\(count)").font(.system(size: 11, weight: .semibold)).opacity(0.55)
+                    }
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .foregroundStyle(on ? Color.black : Theme.text)
+                    .background(on ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                }
+                .buttonStyle(BouncyButtonStyle())
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func tabName(_ tab: String, _ stage: Pipeline.Stage) -> String {
+        switch tab {
+        case "": return stage == .cast ? job.t("Лица", "Faces", "Visages") : stage == .locations ? job.t("Место", "Place", "Lieu") : job.t("Дубли", "Takes", "Prises")
+        case "sheet": return job.t("Листы", "Sheets", "Planches")
+        default: return tab
+        }
     }
 
     /// "дублей: 3 · v2"

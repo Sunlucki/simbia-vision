@@ -25,8 +25,18 @@ public enum Pipeline {
         /// The file: absolute, or from the workspace's folder.
         public var path: String
         public var label: String?
+        /// The tab of its card it is shown on, e.g. "Листы" for a character's or a location's sheets beside the faces or
+        /// the place itself; nil = the card's first tab (a take labelled as a sheet goes to the sheets' tab by itself).
+        public var group: String?
 
-        public init(id: String, path: String, label: String? = nil) { self.id = id; self.path = path; self.label = label }
+        public init(id: String, path: String, label: String? = nil, group: String? = nil) { self.id = id; self.path = path; self.label = label; self.group = group }
+
+        /// The tab's key: the group given, else "sheet" for a take labelled as a sheet or a grid, else "" (the first tab).
+        public var tab: String {
+            if let group, !group.isEmpty { return group }
+            let name = (label ?? "").lowercased()
+            return ["лист", "sheet", "сетка", "grid"].contains { name.contains($0) } ? "sheet" : ""
+        }
     }
 
     public struct Item: Codable, Equatable, Identifiable, Sendable {
