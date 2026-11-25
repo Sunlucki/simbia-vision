@@ -145,9 +145,20 @@ extension Job {
             // a stage with something to fix is not a finished stage
             if verdict == .fix, board?.state.confirmed[pipelineStage.rawValue] != nil { try Pipeline.confirm(pipelineStage, false, root: root, ad: ad) }
         } catch { show(error.localizedDescription, isError: true); return }
-        refreshPipeline()
-        // on to the next one that waits
-        if let board, let next = board.items(pipelineStage).first(where: { board.mark($0) == nil }) { select(next) }
+        refreshPipeline()                  // the picked card stays picked: the person goes on when they choose to
+    }
+
+    /// A decision made from a card's own menu (a right click): the card and its take are picked, then «good» and «reject»
+    /// are marked at once, and «fix» opens the field under the preview for what to change.
+    func markPipeline(_ verdict: Pipeline.Verdict, on item: Pipeline.Item, take: String? = nil) {
+        if pipelineItem != item.id || (take != nil && take != pipelineTake) { select(item, take: take) }
+        if verdict == .fix {
+            // after the bar under the preview has taken the newly picked card in
+            DispatchQueue.main.async { self.pipelinePending = .fix }
+        } else {
+            pipelinePending = nil
+            markPipeline(verdict, note: "")
+        }
     }
 
     /// Plays or stops the take in the preview's player (from its start when it stands at its end); true = playing now.
@@ -307,6 +318,7 @@ struct PipelineGrid: View {
 
     /// The stage's items in a row, in the order of the story: the picked one's takes are in the grid under it.
     private func scenes(_ items: [Pipeline.Item]) -> some View {
+        ScrollViewReader { row in
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                                 ForEach(items) { item in
@@ -345,9 +357,22 @@ struct PipelineGrid: View {
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(on ? .clear : Theme.rowStroke, lineWidth: 1))
                     }
                     .buttonStyle(BouncyButtonStyle())
+                    .contextMenu { marks(item, take: nil) }
+                    .id(item.id)
                 }
             }
         }
+        // the picked card is always in sight
+        .onChange(of: job.pipelineItem) { _, id in if let id { withAnimation(Theme.snappy) { row.scrollTo(id, anchor: .center) } } }
+        .onAppear { if let id = job.pipelineItem { row.scrollTo(id, anchor: .center) } }
+        }
+    }
+
+    /// A card's own menu: the three decisions.
+    @ViewBuilder private func marks(_ item: Pipeline.Item, take: String?) -> some View {
+        Button { job.markPipeline(.good, on: item, take: take) } label: { Label(job.t("Нравится", "Like", "J’aime"), systemImage: Pipeline.Verdict.good.icon) }
+        Button { job.markPipeline(.fix, on: item, take: take) } label: { Label(job.t("Редакция…", "Edit…", "À corriger…"), systemImage: Pipeline.Verdict.fix.icon) }
+        Button(role: .destructive) { job.markPipeline(.reject, on: item, take: take) } label: { Label(job.t("Удалить", "Reject", "Rejeter"), systemImage: Pipeline.Verdict.reject.icon) }
     }
 
     /// "дублей: 3 · v2"
@@ -455,6 +480,7 @@ struct PipelineGrid: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(on ? Color.white.opacity(0.85) : Theme.rowStroke, lineWidth: on ? 2 : 1))
         }
         .buttonStyle(BouncyButtonStyle())
+        .contextMenu { marks(item, take: take.id) }
     }
 }
 
@@ -603,6 +629,12 @@ struct MarkBar: View {
         }
         .animation(Theme.settle, value: pending)
         .onChange(of: item.id) { _, _ in job.pipelinePending = nil; note = "" }
+        // opened from a card's menu: the field is ready to type in
+        .onChange(of: job.pipelinePending) { _, now in
+            guard let now, !typing else { return }
+            note = current?.mark == now ? current?.note ?? "" : ""
+            typing = true
+        }
     }
 
     private func round(_ icon: String, tint: Color?, action: @escaping () -> Void) -> some View {

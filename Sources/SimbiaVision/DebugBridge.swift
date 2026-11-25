@@ -191,6 +191,11 @@ import SimbiaCore
         case "stagemark":                      // stagemark good|fix|reject [note…]
             guard let verdict = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)) else { return "stagemark good|fix|reject [note]" }
             job.markPipeline(verdict, note: words.dropFirst(2).joined(separator: " ")); return "marked, now at \(job.pipelineItem ?? "-")"
+        case "stagemenu":                      // stagemenu good|fix|reject <item #, from 1> [take #]: as from a card's own menu
+            guard let verdict = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)), let n = Int(words[safe: 2] ?? ""),
+                  let item = job.board?.items(job.pipelineStage)[safe: n - 1] else { return "stagemenu good|fix|reject <item #> [take #]" }
+            job.markPipeline(verdict, on: item, take: Int(words[safe: 3] ?? "").flatMap { item.takes[safe: $0 - 1]?.id })
+            return "menu \(verdict.rawValue) on \(item.id), now at \(job.pipelineItem ?? "-") take \(job.pipelineTake ?? "-"), mark \(job.board?.mark(item)?.mark.rawValue ?? "-")"
         case "stagepress":                     // stagepress good|fix|reject|off: the mark's field opened, as a press on its icon
             job.pipelinePending = words[safe: 1].flatMap(Pipeline.Verdict.init(rawValue:)); return "pending \(job.pipelinePending?.rawValue ?? "-")"
         case "block":                          // the 3D stage: add <kind> [model] | sel <#>|cam|off | set <#> x|z|turn|h <v> | cam x|z|y|turn|fov <v> | aim <x> <z> |
