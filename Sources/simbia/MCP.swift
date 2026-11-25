@@ -104,7 +104,7 @@ enum MCPServer {
                                             "takes": ["type": "array", "items": ["type": "object", "properties": [
                                                 "id": ["type": "string"], "path": ["type": "string", "description": "absolute, or from the workspace's folder"],
                                                 "label": ["type": "string"],
-                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none)"]], "required": ["id", "path"]]],
+                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none). Each tab is marked on its own, and adding or replacing one tab's takes leaves the other tabs' marks standing — so never post sheets as cards of their own"]], "required": ["id", "path"]]],
                                             "pick": ["type": "string", "description": "the take you recommend"],
                                             "note": ["type": "string", "description": "what changed in this version, plain words"],
                                             "about": ["type": "string", "description": "who or what this is, a line or two, shown under the row of cards — always for the cast (age, looks, manner) and the moodboard (the place, the light, the mood)"],
@@ -114,7 +114,7 @@ enum MCPServer {
                                                                                                  "how": ["type": "string", "description": "e.g. муж, дочь, подруга"]], "required": ["to"]]],
                                             "hide": ["type": "boolean"]], "required": ["id", "takes"]]],
                                 "replace": ["type": "boolean"], "workspace": workspaceArg], required: ["ad", "stage", "items"])],
-        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned.",
+        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned. An item with tabs (takes with a `group`, e.g. a character's faces and sheets) also has `tabs`: each tab's own mark — the item's own `mark` is its first tab's.",
          "inputSchema": schema(["ad": ["type": "string"], "stage": ["type": "string", "description": "only this stage"], "workspace": workspaceArg], required: ["ad"])],
         ["name": "blocking_dress", "description": "Dresses a person of an ad's 3D stage exactly as the brief says, piece by piece, by measures from 0 to 1 (the app shows it at once). Without `wear`: lists the scenes, their people and what each wears now. A piece left out of `wear` is not worn; `wear: {}` undresses. Clothes are painted on a low-poly figure (close-fitting), a skirt is a shape of its own.",
          "inputSchema": schema(["ad": ["type": "string"], "person": ["type": "string", "description": "the person's name or id"],
@@ -287,6 +287,14 @@ enum MCPServer {
                         if let take = m.take { row["take"] = take }
                         if let t = m.t { row["t"] = t }
                     } else { row["mark"] = "waiting" }
+                    // a card with tabs (faces and sheets, a place and its sheets) is decided tab by tab
+                    if item.tabs.count > 1 {
+                        row["tabs"] = board.marks(item).map { tab, m -> [String: Any] in
+                            var t: [String: Any] = ["tab": tab.isEmpty ? "main" : tab, "mark": m?.mark.rawValue ?? "waiting", "version": item.version(of: tab)]
+                            if let m { t["note"] = m.note; t["at"] = f.string(from: m.at); if let take = m.take { t["take"] = take } }
+                            return t
+                        }
+                    }
                     return row
                 }
                 var row: [String: Any] = ["stage": stage.rawValue, "waiting": board.waiting(stage), "confirmed": board.done(stage), "items": items]

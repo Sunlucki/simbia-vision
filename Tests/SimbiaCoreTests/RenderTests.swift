@@ -223,4 +223,34 @@ final class RenderTests: XCTestCase {
         old.wear = BlockingScene.Wear()
         XCTAssertNil(old.clothes)                                           // undressed on purpose
     }
+
+    /// A card's tabs are decided one by one: sheets added to an approved face leave the face's mark standing.
+    func testMarksByTab() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "simbia-tabs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let faces = [Pipeline.Take(id: "f1", path: "/a.jpg"), Pipeline.Take(id: "f2", path: "/b.jpg")]
+        try Pipeline.post(stage: .cast, name: nil, items: [Pipeline.Item(id: "her", scene: "S1", label: "Она", takes: faces)], root: root, ad: "t1")
+        try Pipeline.save(Pipeline.Mark(item: "her", stage: .cast, mark: .good, take: "f2", version: 1), root: root, ad: "t1")
+        // the sheets come as a tab of the same card
+        let sheet = Pipeline.Take(id: "s1", path: "/s.jpg", label: "лист", group: "Листы")
+        try Pipeline.post(stage: .cast, name: nil, items: [Pipeline.Item(id: "her", scene: "S1", label: "Она", takes: faces + [sheet])], root: root, ad: "t1")
+        var board = Pipeline.load(root: root, ad: "t1")
+        var her = try XCTUnwrap(board.items(.cast).first)
+        XCTAssertEqual(her.tabs, ["", "Листы"])
+        XCTAssertEqual(board.mark(her, tab: "")?.take, "f2")                 // the face stays approved
+        XCTAssertNil(board.mark(her, tab: "Листы"))
+        XCTAssertNil(board.verdict(her))
+        XCTAssertEqual(board.waiting(.cast), 1)
+        try Pipeline.save(Pipeline.Mark(item: "her", stage: .cast, mark: .fix, take: "s1", version: her.version(of: "Листы"), tab: "Листы"), root: root, ad: "t1")
+        board = Pipeline.load(root: root, ad: "t1")
+        her = try XCTUnwrap(board.items(.cast).first)
+        XCTAssertEqual(board.verdict(her), .fix)
+        // a new sheet asks about the sheets again, not about the face
+        let again = Pipeline.Take(id: "s2", path: "/s2.jpg", label: "лист", group: "Листы")
+        try Pipeline.post(stage: .cast, name: nil, items: [Pipeline.Item(id: "her", scene: "S1", label: "Она", takes: faces + [again])], root: root, ad: "t1")
+        board = Pipeline.load(root: root, ad: "t1")
+        her = try XCTUnwrap(board.items(.cast).first)
+        XCTAssertNil(board.mark(her, tab: "Листы"))
+        XCTAssertEqual(board.mark(her, tab: "")?.mark, .good)
+    }
 }

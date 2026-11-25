@@ -54,6 +54,9 @@ public enum Pipeline {
         /// What was changed in this version, in plain words.
         public var note: String?
         public var hide: Bool?
+        /// Each tab's own version (see `Take.tab`): a tab whose takes were replaced is asked about again, the marks on the
+        /// card's other tabs stand. nil = every tab is at `version`.
+        public var tabVersions: [String: Int]?
         /// Who or what this is, in a line or two (a person of the cast: age, looks, manner).
         public var about: String?
         /// What they do in the story.
@@ -94,6 +97,7 @@ public enum Pipeline {
             version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
             note = try c.decodeIfPresent(String.self, forKey: .note)
             hide = try c.decodeIfPresent(Bool.self, forKey: .hide)
+            tabVersions = try c.decodeIfPresent([String: Int].self, forKey: .tabVersions)
             about = try c.decodeIfPresent(String.self, forKey: .about)
             role = try c.decodeIfPresent(String.self, forKey: .role)
             links = try c.decodeIfPresent([Link].self, forKey: .links)
@@ -101,6 +105,7 @@ public enum Pipeline {
     }
 
     /// One stage as Claude posted it.
+    /// (An item's tabs: a character's faces and sheets, a location's place and sheets — each decided on its own.)
     public struct StageFile: Codable, Equatable, Sendable {
         public var stage: Stage
         /// A line under the tab's name, e.g. "версия 3 · кухня, ночь".
@@ -125,13 +130,21 @@ public enum Pipeline {
         public var take: String?
         /// For a video or a sound: the moment the note is about, seconds.
         public var t: Double?
-        /// The item's version the mark was made on.
+        /// The version (of the item's tab) the mark was made on.
         public var version: Int
         public var at: Date
+        /// The item's tab the mark is about (`Take.tab`); nil = its first tab.
+        public var tab: String?
 
-        public init(item: String, stage: Stage, mark: Verdict, note: String = "", take: String? = nil, t: Double? = nil, version: Int, at: Date = Date()) {
+        public init(item: String, stage: Stage, mark: Verdict, note: String = "", take: String? = nil, t: Double? = nil, version: Int, at: Date = Date(),
+                    tab: String? = nil) {
             self.item = item; self.stage = stage; self.mark = mark; self.note = note; self.take = take; self.t = t; self.version = version; self.at = at
+            self.tab = tab
         }
+
+        /// How the board keeps it: by item and tab.
+        public var key: String { Mark.key(item, tab ?? "") }
+        public static func key(_ item: String, _ tab: String) -> String { tab.isEmpty ? item : item + "\u{1}" + tab }
     }
 
     /// The app's own record: the stages the person confirmed.
@@ -159,20 +172,39 @@ public enum Pipeline {
             }.map(\.element)
         }
 
-        /// The mark on an item, when it was made on the item as it is now.
-        public func mark(_ item: Item) -> Mark? {
-            guard let m = marks[item.id], m.version == item.version else { return nil }
-            return m
+        /// The mark on a tab of an item, when it was made on that tab as it is now. (A mark from before tabs is the first
+        /// tab's.)
+        public func mark(_ item: Item, tab: String) -> Mark? {
+            let found = marks[Mark.key(item.id, tab)] ?? (tab == item.tabs.first ? marks[item.id] : nil)
+            guard let found, found.version == item.version(of: tab) else { return nil }
+            return found
         }
 
-        /// Items of the stage the person has not decided yet.
-        public func waiting(_ stage: Stage) -> Int { items(stage).filter { mark($0) == nil }.count }
+        /// The mark on an item's first tab.
+        public func mark(_ item: Item) -> Mark? { mark(item, tab: item.tabs.first ?? "") }
+
+        /// An item's marks, tab by tab (nil = that tab still waits).
+        public func marks(_ item: Item) -> [(tab: String, mark: Mark?)] { item.tabs.map { ($0, mark(item, tab: $0)) } }
+
+        /// A tab of the item still waits for a decision.
+        public func waits(_ item: Item) -> Bool { item.tabs.contains { mark(item, tab: $0) == nil } }
+
+        /// The item as a whole: nil while a tab waits, else «fix» when any tab is to fix, «reject» when any is rejected,
+        /// «good» when all are.
+        public func verdict(_ item: Item) -> Verdict? {
+            let all = marks(item).map { $0.mark?.mark }
+            guard !all.contains(nil) else { return nil }
+            return all.contains(.fix) ? .fix : all.contains(.reject) ? .reject : .good
+        }
+
+        /// Items of the stage the person has not decided yet (any of their tabs).
+        public func waiting(_ stage: Stage) -> Int { items(stage).filter { waits($0) }.count }
 
         /// Marked through, nothing to fix, and confirmed after the last post: the tab goes green.
         public func done(_ stage: Stage) -> Bool {
             guard let file = stages[stage], let at = state.confirmed[stage.rawValue], at >= file.postedAt else { return false }
             let items = items(stage)
-            return !items.isEmpty && items.allSatisfy { mark($0).map { $0.mark != .fix } ?? false }
+            return !items.isEmpty && items.allSatisfy { verdict($0).map { $0 != .fix } ?? false }
         }
 
         /// Everything is marked, so the person can confirm the stage.
@@ -251,7 +283,7 @@ public enum Pipeline {
             if let data = try? Data(contentsOf: url), let file = try? decoder.decode(StageFile.self, from: data) { board.stages[stage] = file }
         }
         for url in (try? fm.contentsOfDirectory(at: folder.appending(path: "marks"), includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
-            if let data = try? Data(contentsOf: url), let mark = try? decoder.decode(Mark.self, from: data) { board.marks[mark.item] = mark }
+            if let data = try? Data(contentsOf: url), let mark = try? decoder.decode(Mark.self, from: data) { board.marks[mark.key] = mark }
         }
         if let data = try? Data(contentsOf: folder.appending(path: "state.json")), let state = try? decoder.decode(State.self, from: data) { board.state = state }
         return board
@@ -266,12 +298,17 @@ public enum Pipeline {
 
     // MARK: The person's side (the app)
 
-    public static func save(_ mark: Mark, root: URL, ad: String) throws {
-        try write(mark, to: folder(root: root, ad: ad).appending(path: "marks/\(name(mark.item)).json"))
+    /// A mark's file: the item's name, and its tab's after a «~» when it is not the unnamed one.
+    private static func markFile(_ item: String, _ tab: String) -> String {
+        "marks/" + name(item) + (tab.isEmpty ? "" : "~" + name(tab)) + ".json"
     }
 
-    public static func removeMark(item: String, root: URL, ad: String) {
-        try? FileManager.default.removeItem(at: folder(root: root, ad: ad).appending(path: "marks/\(name(item)).json"))
+    public static func save(_ mark: Mark, root: URL, ad: String) throws {
+        try write(mark, to: folder(root: root, ad: ad).appending(path: markFile(mark.item, mark.tab ?? "")))
+    }
+
+    public static func removeMark(item: String, tab: String = "", root: URL, ad: String) {
+        try? FileManager.default.removeItem(at: folder(root: root, ad: ad).appending(path: markFile(item, tab)))
     }
 
     public static func confirm(_ stage: Stage, _ on: Bool, root: URL, ad: String) throws {
@@ -294,7 +331,14 @@ public enum Pipeline {
         var merged: [Item] = replace ? [] : file.items
         for var item in items {
             if let old = before[item.id] {
-                // the same takes: the mark stands; other takes: a new version to look at
+                // the same takes: the mark stands; other takes: a new version to look at — tab by tab, so sheets added to an
+                // approved face do not ask about the face again
+                var versions: [String: Int] = [:]
+                for tab in item.tabs {
+                    let was = old.takes.filter { $0.tab == tab }, now = item.takes.filter { $0.tab == tab }
+                    versions[tab] = was.isEmpty ? 1 : was == now ? old.version(of: tab) : old.version(of: tab) + 1
+                }
+                item.tabVersions = versions
                 item.version = old.takes == item.takes ? old.version : old.version + 1
             }
             if let i = merged.firstIndex(where: { $0.id == item.id }) { merged[i] = item } else { merged.append(item) }
@@ -319,4 +363,16 @@ public enum Pipeline {
     public static func acks(root: URL, ad: String) -> [String: Date] {
         (try? Data(contentsOf: folder(root: root, ad: ad).appending(path: "acks.json"))).flatMap { try? decoder.decode([String: Date].self, from: $0) } ?? [:]
     }
+}
+
+extension Pipeline.Item {
+    /// The item's tabs in the order its takes come in (one unnamed tab when no take names a group).
+    public var tabs: [String] {
+        var out: [String] = []
+        for take in takes where !out.contains(take.tab) { out.append(take.tab) }
+        return out.isEmpty ? [""] : out
+    }
+
+    /// The version of one of its tabs.
+    public func version(of tab: String) -> Int { tabVersions?[tab] ?? version }
 }

@@ -104,7 +104,7 @@ extension Job {
     private func selectFirst() {
         guard let board else { return }
         let items = board.items(pipelineStage)
-        if let item = items.first(where: { board.mark($0) == nil }) ?? items.first { select(item) }
+        if let item = items.first(where: { board.waits($0) }) ?? items.first { select(item) }
     }
 
     func select(_ item: Pipeline.Item, take: String? = nil) {
@@ -118,6 +118,11 @@ extension Job {
     var selectedPipelineItem: Pipeline.Item? {
         guard let id = pipelineItem else { return nil }
         return board?.items(pipelineStage).first { $0.id == id }
+    }
+
+    /// The tab of an item on show: the tab of the take in the preview (its first tab for an item that is not picked).
+    func pipelineTab(of item: Pipeline.Item) -> String {
+        (item.id == pipelineItem ? item.takes.first { $0.id == pipelineTake }?.tab : nil) ?? item.tabs.first ?? ""
     }
 
     var selectedPipelineTake: Pipeline.Take? {
@@ -138,8 +143,11 @@ extension Job {
     func markPipeline(_ verdict: Pipeline.Verdict, note: String) {
         guard let root = workspace?.root, let ad = pipelineAd, let item = selectedPipelineItem else { return }
         let moment = item.kind == "image" ? nil : pipelinePlayer.currentTime().seconds
+        // the decision is about the tab on show (a character's faces, or their sheets)
+        let tab = pipelineTab(of: item)
         let mark = Pipeline.Mark(item: item.id, stage: pipelineStage, mark: verdict, note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-                                 take: pipelineTake, t: moment.flatMap { $0.isFinite && $0 > 0.05 ? ($0 * 100).rounded() / 100 : nil }, version: item.version)
+                                 take: pipelineTake, t: moment.flatMap { $0.isFinite && $0 > 0.05 ? ($0 * 100).rounded() / 100 : nil },
+                                 version: item.version(of: tab), tab: tab.isEmpty ? nil : tab)
         do {
             try Pipeline.save(mark, root: root, ad: ad)
             // a stage with something to fix is not a finished stage
@@ -171,8 +179,8 @@ extension Job {
     }
 
     func clearPipelineMark() {
-        guard let root = workspace?.root, let ad = pipelineAd, let id = pipelineItem else { return }
-        Pipeline.removeMark(item: id, root: root, ad: ad)
+        guard let root = workspace?.root, let ad = pipelineAd, let item = selectedPipelineItem else { return }
+        Pipeline.removeMark(item: item.id, tab: pipelineTab(of: item), root: root, ad: ad)
         refreshPipeline()
     }
 
@@ -266,8 +274,8 @@ struct PipelineGrid: View {
                 if let item = job.selectedPipelineItem {
                     // the card's tabs (a character's faces and sheets, a location's place and sheets); the one on show is
                     // the tab of the take in the preview
-                    let tabs = Self.tabs(of: item)
-                    let tab = item.takes.first { $0.id == job.pipelineTake }?.tab ?? tabs.first ?? ""
+                    let tabs = item.tabs
+                    let tab = job.pipelineTab(of: item)
                     let shown = item.takes.filter { $0.tab == tab }
                     if tabs.count > 1 { tabRow(item, tabs, tab, stage) }
                     let wide = shown.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > shown.count
@@ -290,7 +298,7 @@ struct PipelineGrid: View {
     private func header(_ stage: Pipeline.Stage, _ items: [Pipeline.Item]) -> some View {
         let board = job.board
         let waiting = board?.waiting(stage) ?? 0, done = board?.done(stage) ?? false
-        let fixes = items.filter { board?.mark($0)?.mark == .fix }.count
+        let fixes = items.filter { item in board?.marks(item).contains { $0.mark?.mark == .fix } ?? false }.count
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(stage.title(job)).font(.system(size: 19, weight: .bold)).foregroundStyle(Theme.text)
@@ -302,7 +310,7 @@ struct PipelineGrid: View {
                              : job.t("всё отмечено", "all marked", "tout est noté"))
                     }
                     if let picked = job.pipelineAcks[stage.rawValue], let posted = board?.stages[stage]?.postedAt, picked >= posted,
-                       items.contains(where: { board?.mark($0).map { $0.at <= picked } ?? false }) {
+                       items.contains(where: { item in board?.marks(item).contains { $0.mark.map { $0.at <= picked } ?? false } ?? false }) {
                         Label(job.t("сессия получила", "picked up by the session", "reçu par la session"), systemImage: "checkmark.circle")
                     }
                 }
@@ -349,9 +357,10 @@ struct PipelineGrid: View {
                                     .frame(width: 18, height: 18).background(Self.tieTint, in: Circle())
                                     .help(tie.isEmpty ? job.t("Связан с выбранным", "Tied to the picked one", "Lié à la sélection") : tie)
                             }
-                            if let mark {
-                                Image(systemName: mark.mark.icon).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
-                                    .frame(width: 18, height: 18).background(mark.mark.tint, in: Circle())
+                            if let whole = job.board?.verdict(item) {
+                                // every tab of the card is decided
+                                Image(systemName: whole.icon).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
+                                    .frame(width: 18, height: 18).background(whole.tint, in: Circle())
                             } else {
                                 Circle().fill(Color(red: 1, green: 0.74, blue: 0.25)).frame(width: 7, height: 7)
                                     .help(job.t("ждёт тебя", "waiting for you", "en attente"))
@@ -381,13 +390,6 @@ struct PipelineGrid: View {
         Button(role: .destructive) { job.markPipeline(.reject, on: item, take: take) } label: { Label(job.t("Удалить", "Reject", "Rejeter"), systemImage: Pipeline.Verdict.reject.icon) }
     }
 
-    /// A card's tabs in the order its takes come in.
-    static func tabs(of item: Pipeline.Item) -> [String] {
-        var out: [String] = []
-        for take in item.takes where !out.contains(take.tab) { out.append(take.tab) }
-        return out
-    }
-
     /// The tabs of the picked card, under what is said about it: a click shows that tab's takes (and its first take in
     /// the preview).
     private func tabRow(_ item: Pipeline.Item, _ tabs: [String], _ current: String, _ stage: Pipeline.Stage) -> some View {
@@ -398,12 +400,19 @@ struct PipelineGrid: View {
                 Button {
                     let mine = item.takes.filter { $0.tab == tab }
                     // the take the person marked or the session recommends, when it is on this tab
-                    let chosen = [job.board?.mark(item)?.take, item.pick].compactMap { $0 }.first { id in mine.contains { $0.id == id } }
+                    let chosen = [job.board?.mark(item, tab: tab)?.take, item.pick].compactMap { $0 }.first { id in mine.contains { $0.id == id } }
                     if let take = chosen ?? mine.first?.id { job.select(item, take: take) }
                 } label: {
                     HStack(spacing: 5) {
                         Text(tabName(tab, stage)).font(.system(size: 12.5, weight: .semibold))
                         Text("\(count)").font(.system(size: 11, weight: .semibold)).opacity(0.55)
+                        // each tab is decided on its own
+                        if let mark = job.board?.mark(item, tab: tab) {
+                            Image(systemName: mark.mark.icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 16, height: 16).background(mark.mark.tint, in: Circle())
+                        } else {
+                            Circle().fill(Color(red: 1, green: 0.74, blue: 0.25)).frame(width: 7, height: 7)
+                        }
                     }
                     .padding(.horizontal, 12).frame(height: 30)
                     .foregroundStyle(on ? Color.black : Theme.text)
@@ -498,7 +507,7 @@ struct PipelineGrid: View {
     /// pick starred, the one the person marked carries the mark.
     private func takeCard(_ item: Pipeline.Item, _ take: Pipeline.Take, _ index: Int, box: CGFloat) -> some View {
         let on = take.id == job.pipelineTake
-        let mark = job.board?.mark(item).flatMap { $0.take == take.id ? $0 : nil }
+        let mark = job.board?.mark(item, tab: take.tab).flatMap { $0.take == take.id ? $0 : nil }
         return Button { job.select(item, take: take.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.aspectRatio(box, contentMode: .fit)
@@ -633,7 +642,7 @@ struct MarkBar: View {
     @Namespace private var shape
 
     var body: some View {
-        let current = job.board?.mark(item)
+        let current = job.board?.mark(item, tab: job.pipelineTab(of: item))
         let pending = job.pipelinePending
         HStack(spacing: 10) {
             if let pending {
