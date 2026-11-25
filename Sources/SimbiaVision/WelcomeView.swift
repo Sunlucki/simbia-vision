@@ -44,12 +44,11 @@ struct WelcomeView: View {
         .overlay { if job.browserOpen { ProjectBrowser(job: job).transition(.opacity) } }
     }
 
-    /// The folder of the last project, by batch, the one changed last on top (the «Другие» without a number left out).
+    /// The folder of the last project, by batch, the one begun last on top (the «Другие» without a number left out).
     private func loadRecent() async {
         guard let folder = job.workspace?.projects ?? job.recentProjects.first?.deletingLastPathComponent() else { batches = []; return }
         let cards = await Task.detached(priority: .userInitiated) { ProjectCard.scan(folder) }.value
-        let latest = { (b: ProjectBatch) in b.cards.map(\.modified).max() ?? .distantPast }
-        batches = ProjectCard.batches(cards.filter { $0.number != nil }).sorted { latest($0) > latest($1) }
+        batches = ProjectCard.chronological(cards.filter { $0.number != nil })
     }
 
     private var recent: some View {

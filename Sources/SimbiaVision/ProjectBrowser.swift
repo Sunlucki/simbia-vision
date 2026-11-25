@@ -21,6 +21,8 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
     let modified: Date
     let revision: Int
     let savedBy: String
+    /// When the work on it began: its first line in the folder's journal, else the day its file was last written.
+    var started: Date
 
     init(url: URL, project p: Project, modified: Date) {
         self.url = url
@@ -38,6 +40,7 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
         poster = first.map { Project.resolve($0.src, relativeTo: url) }
         posterAt = first.map { $0.inPoint + min(0.6, $0.duration / 2) * $0.speed } ?? 0
         self.modified = modified
+        started = modified
         revision = p.revision
         savedBy = p.savedBy
     }
@@ -45,11 +48,48 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
     static func scan(_ folder: URL) -> [ProjectCard] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
+        let began = firstEntries(folder)
         return files.filter { $0.pathExtension == Project.fileExtension && !$0.lastPathComponent.hasPrefix("_") }.compactMap { url in
             guard let data = try? Data(contentsOf: url), let p = try? JSONDecoder().decode(Project.self, from: data) else { return nil }
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return ProjectCard(url: url, project: p, modified: date)
+            var card = ProjectCard(url: url, project: p, modified: date)
+            card.started = min(began[url.lastPathComponent] ?? date, date)
+            return card
         }
+    }
+
+    /// Each project's first line in the folder's journal: the day the work on it began (a file's own dates move with
+    /// every save).
+    private static func firstEntries(_ folder: URL) -> [String: Date] {
+        guard let text = try? String(contentsOf: Journal.url(inFolder: folder), encoding: .utf8) else { return [:] }
+        struct Line: Decodable { let at: Date; let project: String }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var out: [String: Date] = [:]
+        for line in text.split(separator: "\n") {
+            guard let e = try? decoder.decode(Line.self, from: Data(line.utf8)) else { continue }
+            if out[e.project].map({ e.at < $0 }) ?? true { out[e.project] = e.at }
+        }
+        return out
+    }
+
+    /// The batches in the order of the work: the one begun last first; those begun on one day by their numbers, the
+    /// larger first.
+    static func chronological(_ cards: [ProjectCard]) -> [ProjectBatch] {
+        let day = { (b: ProjectBatch) in Calendar.current.startOfDay(for: b.started) }
+        return batches(cards).enumerated().sorted { a, b in
+            day(a.element) != day(b.element) ? day(a.element) > day(b.element) : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// Batches by the day they were begun, the latest day first.
+    static func days(_ batches: [ProjectBatch]) -> [ProjectDay] {
+        var out: [ProjectDay] = []
+        for batch in batches {
+            let day = Calendar.current.startOfDay(for: batch.started)
+            if out.last?.day == day { out[out.count - 1].batches.append(batch) } else { out.append(ProjectDay(day: day, batches: [batch])) }
+        }
+        return out
     }
 
     /// The cards in batches as the briefs come: numbers in a row of one kind, at most four numbers each (a second
@@ -77,6 +117,24 @@ struct ProjectBatch: Identifiable {
     let title: String
     let cards: [ProjectCard]
     var id: String { title }
+    /// When the batch was begun: its first project's start.
+    var started: Date { cards.map(\.started).min() ?? .distantPast }
+}
+
+/// The batches begun on one day.
+struct ProjectDay: Identifiable {
+    let day: Date
+    var batches: [ProjectBatch]
+    var id: Date { day }
+
+    /// "Сегодня", "Вчера", "23 ноября" (with the year when it is not this one).
+    var title: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return tr("Сегодня", "Today", "Aujourd’hui") }
+        if calendar.isDateInYesterday(day) { return tr("Вчера", "Yesterday", "Hier") }
+        let same = calendar.component(.year, from: day) == calendar.component(.year, from: Date())
+        return day.formatted(same ? .dateTime.day().month(.wide) : .dateTime.day().month(.wide).year())
+    }
 }
 
 extension ProjectStatus {
@@ -247,33 +305,21 @@ struct ProjectBrowser: View {
             } else if shown.isEmpty {
                 Text(job.t("Нет проектов", "No projects", "Aucun projet")).foregroundStyle(Theme.muted).padding(40)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 4 * 118 + 3 * 12), spacing: 28, alignment: .topLeading)],
-                          alignment: .leading, spacing: 24) {
-                    ForEach(ProjectCard.batches(shown)) { batch in
-                        VStack(alignment: .leading, spacing: 10) {
+                // in the order of the work, day by day: a row per batch (as on the start screen), a square per video
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(ProjectCard.days(ProjectCard.chronological(shown))) { day in
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 10) {
-                                Text(batch.title).font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.text)
+                                Text(day.title).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+                                let all = day.batches.flatMap(\.cards)
                                 ForEach(ProjectStatus.allCases, id: \.self) { s in
-                                    let n = batch.cards.filter { $0.status == s }.count
-                                    if n > 0 {
-                                        Text(s.count(n)).font(.system(size: 11, weight: .semibold)).foregroundStyle(s.colour)
-                                    }
+                                    let n = all.filter { $0.status == s }.count
+                                    if n > 0 { Text(s.count(n)).font(.system(size: 11, weight: .semibold)).foregroundStyle(s.colour) }
                                 }
+                                Rectangle().fill(Theme.rowStroke).frame(height: 1)
                             }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), alignment: .leading, spacing: 14) {
-                                ForEach(batch.cards) { card in
-                                    ProjectTile(job: job, card: card, selected: picked == card.id, open: card.url.path == job.projectURL?.path)
-                                        .onTapGesture(count: 2) { open(card) }
-                                        .onTapGesture { picked = card.id }
-                                        .contextMenu {
-                                            ForEach(ProjectStatus.allCases, id: \.self) { s in
-                                                Button(s.title) { setStatus(card, s) }.disabled(card.status == s)
-                                            }
-                                            Divider()
-                                            Button(job.t("Открыть", "Open", "Ouvrir")) { open(card) }
-                                            Button(job.t("Показать в Finder", "Show in Finder", "Afficher dans le Finder")) { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }
-                                        }
-                                }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 10, alignment: .topLeading)], alignment: .leading, spacing: 10) {
+                                ForEach(day.batches) { batch in row(batch) }
                             }
                         }
                     }
@@ -282,6 +328,47 @@ struct ProjectBrowser: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// A batch as a row: its numbers, kind and statuses on the left, a square per video on the right. A click picks a
+    /// video (its list and journal open beside), a double click opens it.
+    private func row(_ batch: ProjectBatch) -> some View {
+        let first = batch.cards[0]
+        let parts = first.name.split(separator: " ", maxSplits: 2).map(String.init)
+        let kind = first.number == nil ? "" : (parts.count > 2 ? parts[2] : first.category).replacingOccurrences(of: " - ", with: " · ")
+        let lit = batch.cards.contains { $0.id == picked }
+        return HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(batch.title.components(separatedBy: " · ")[0])
+                    .font(.system(size: 14, weight: .bold).monospacedDigit()).foregroundStyle(Theme.text).lineLimit(1)
+                if !kind.isEmpty { Text(kind).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted).lineLimit(1) }
+                HStack(spacing: 8) {
+                    ForEach(ProjectStatus.allCases, id: \.self) { s in
+                        let n = batch.cards.filter { $0.status == s }.count
+                        if n > 0 { Text(s.count(n)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(s.colour).lineLimit(1) }
+                    }
+                }
+            }
+            .padding(.leading, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(batch.cards.prefix(8)) { card in
+                ProjectTile(job: job, card: card, selected: picked == card.id, open: card.url.path == job.projectURL?.path)
+                    .onTapGesture(count: 2) { open(card) }
+                    .onTapGesture { picked = card.id }
+                    .contextMenu {
+                        ForEach(ProjectStatus.allCases, id: \.self) { s in
+                            Button(s.title) { setStatus(card, s) }.disabled(card.status == s)
+                        }
+                        Divider()
+                        Button(job.t("Открыть", "Open", "Ouvrir")) { open(card) }
+                        Button(job.t("Показать в Finder", "Show in Finder", "Afficher dans le Finder")) { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }
+                    }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 64)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(lit ? 0.09 : 0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(lit ? 0.3 : 0.12), lineWidth: 1))
     }
 
     private func setStatus(_ card: ProjectCard, _ status: ProjectStatus) {
@@ -298,57 +385,39 @@ struct ProjectBrowser: View {
 /// 41.3 → "0:41".
 private func minutes(_ t: Double) -> String { String(format: "%d:%02d", Int(t.rounded()) / 60, Int(t.rounded()) % 60) }
 
-/// A project as a 9:16 frame of its first shot, ringed in its status colour.
+/// A project as a square of its first shot, ringed in its status colour, its number in the corner (a dot: the one open
+/// in the editor).
 private struct ProjectTile: View {
     @ObservedObject var job: Job
     let card: ProjectCard
     let selected: Bool
     let open: Bool
     @State private var still: CGImage?
+    private let side: CGFloat = 48
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .topLeading) {
-                card.status.colour.opacity(0.14)
-                if let still { Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill) }
-                else if card.shots == 0 {
-                    VStack(spacing: 6) {
-                        Image(systemName: "doc.badge.plus").font(.system(size: 22, weight: .semibold))
-                        Text(job.t("ещё не собран", "not built yet", "pas encore monté")).font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(card.status.colour.opacity(0.8))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                HStack(spacing: 4) {
-                    Image(systemName: card.status.symbol).font(.system(size: 9.5, weight: .heavy))
-                    Text(card.status.title.uppercased()).font(.system(size: 9, weight: .heavy))
-                }
-                .foregroundStyle(.black)
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(card.status.colour, in: Capsule())
-                .padding(6)
-                if open {
-                    Text(job.t("ОТКРЫТ", "OPEN", "OUVERT")).font(.system(size: 9, weight: .heavy)).foregroundStyle(.black)
-                        .padding(.horizontal, 6).padding(.vertical, 3).background(Color.white, in: Capsule())
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(6)
-                }
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        ZStack(alignment: .bottomLeading) {
+            card.status.colour.opacity(0.14)
+            if let still {
+                Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill).frame(width: side, height: side)
+            } else if card.shots == 0 {
+                Image(systemName: "doc.badge.plus").font(.system(size: 15, weight: .semibold)).foregroundStyle(card.status.colour.opacity(0.8))
+                    .frame(width: side, height: side)
             }
-            .aspectRatio(9 / 16, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(selected ? Color.white : card.status.colour, lineWidth: selected ? 3 : 2))
-            HStack(spacing: 4) {
-                Text(card.number.map { "VD \($0)" } ?? card.name).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
-                Spacer(minLength: 2)
-                if card.duration > 0 { Text(minutes(card.duration)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.muted) }
+            LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
+            Text(card.number.map(String.init) ?? String(card.name.prefix(3)))
+                .font(.system(size: 10.5, weight: .heavy).monospacedDigit()).foregroundStyle(.white).padding(4)
+            if open {
+                Circle().fill(Color.white).frame(width: 8, height: 8).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(4)
             }
-            let left = card.tasks.filter { !$0.done }.count
-            Text(left > 0 ? job.t("осталось: \(left)", "left: \(left)", "reste : \(left)") : card.category)
-                .font(.system(size: 10.5)).foregroundStyle(left > 0 ? card.status.colour : Theme.muted).lineLimit(1)
         }
-        .contentShape(Rectangle())
-        .help(card.name)
+        .frame(width: side, height: side)
+        .clipShape(shape)
+        .overlay(shape.stroke(selected ? Color.white : card.status.colour, lineWidth: selected ? 3 : 1.5))
+        .contentShape(shape)
+        .help(card.name + " · " + card.status.title + (open ? " · " + job.t("открыт", "open", "ouvert") : ""))
         .task(id: card.id) {
             if let poster = card.poster { still = await ClipStills.shared.frame(poster, at: card.posterAt) }
         }
