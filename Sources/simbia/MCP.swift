@@ -104,7 +104,8 @@ enum MCPServer {
                                             "takes": ["type": "array", "items": ["type": "object", "properties": [
                                                 "id": ["type": "string"], "path": ["type": "string", "description": "absolute, or from the workspace's folder"],
                                                 "label": ["type": "string"],
-                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none). Each tab is marked on its own, and adding or replacing one tab's takes leaves the other tabs' marks standing — so never post sheets as cards of their own"]], "required": ["id", "path"]]],
+                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none). Each tab is marked on its own, and adding or replacing one tab's takes leaves the other tabs' marks standing — so never post sheets as cards of their own"],
+                                                "set": ["type": "string", "description": "on a tab that asks for several choices (a character's sheets: before, after, each outfit), the choice this take is a variant of, e.g. \"до\", \"дом\". The takes of one set are the alternatives; the person picks and marks every set on its own, and pipeline_read returns them as the tab's `choices`. Without it the set is read from the label: \"до · 1\" and \"до · 2\" are the set \"до\""]], "required": ["id", "path"]]],
                                             "pick": ["type": "string", "description": "the take you recommend"],
                                             "note": ["type": "string", "description": "what changed in this version, plain words"],
                                             "about": ["type": "string", "description": "who or what this is, a line or two, shown under the row of cards — always for the cast (age, looks, manner) and the moodboard (the place, the light, the mood)"],
@@ -114,7 +115,7 @@ enum MCPServer {
                                                                                                  "how": ["type": "string", "description": "e.g. муж, дочь, подруга"]], "required": ["to"]]],
                                             "hide": ["type": "boolean"]], "required": ["id", "takes"]]],
                                 "replace": ["type": "boolean"], "workspace": workspaceArg], required: ["ad", "stage", "items"])],
-        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned. An item with tabs (takes with a `group`, e.g. a character's faces and sheets) also has `tabs`: each tab's own mark — the item's own `mark` is its first tab's.",
+        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned. A tab with pairs of variants (takes with a `set`, or labels like \"дом · 1\" / \"дом · 2\") is decided pair by pair: the tab carries `choices` — per set its mark, note and the take chosen — and the tab's own mark is `waiting` until every pair is marked. An item with tabs (takes with a `group`, e.g. a character's faces and sheets) also has `tabs`: each tab's own mark — the item's own `mark` is its first tab's.",
          "inputSchema": schema(["ad": ["type": "string"], "stage": ["type": "string", "description": "only this stage"], "workspace": workspaceArg], required: ["ad"])],
         ["name": "blocking_dress", "description": "Dresses a person of an ad's 3D stage exactly as the brief says, piece by piece, by measures from 0 to 1 (the app shows it at once). Without `wear`: lists the scenes, their people and what each wears now. A piece left out of `wear` is not worn; `wear: {}` undresses. Clothes are painted on a low-poly figure (close-fitting), a skirt is a shape of its own.",
          "inputSchema": schema(["ad": ["type": "string"], "person": ["type": "string", "description": "the person's name or id"],
@@ -288,10 +289,23 @@ enum MCPServer {
                         if let t = m.t { row["t"] = t }
                     } else { row["mark"] = "waiting" }
                     // a card with tabs (faces and sheets, a place and its sheets) is decided tab by tab
-                    if item.tabs.count > 1 {
-                        row["tabs"] = board.marks(item).map { tab, m -> [String: Any] in
-                            var t: [String: Any] = ["tab": tab.isEmpty ? "main" : tab, "mark": m?.mark.rawValue ?? "waiting", "version": item.version(of: tab)]
-                            if let m { t["note"] = m.note; t["at"] = f.string(from: m.at); if let take = m.take { t["take"] = take } }
+                    // (and a tab with several choices — pairs of variants — choice by choice)
+                    if item.tabs.count > 1 || item.sets(of: item.tabs[0]).count > 1 {
+                        row["tabs"] = item.tabs.map { tab -> [String: Any] in
+                            let sets = item.sets(of: tab)
+                            var t: [String: Any] = ["tab": tab.isEmpty ? "main" : tab, "version": item.version(of: tab)]
+                            func fill(_ row: inout [String: Any], _ m: Pipeline.Mark?) {
+                                row["mark"] = m?.mark.rawValue ?? "waiting"
+                                if let m { row["note"] = m.note; row["at"] = f.string(from: m.at); if let take = m.take { row["take"] = take } }
+                            }
+                            if sets.count > 1 {
+                                t["mark"] = board.verdict(item, tab: tab)?.rawValue ?? "waiting"
+                                t["choices"] = sets.map { set -> [String: Any] in
+                                    var c: [String: Any] = ["set": set, "takes": item.takes.filter { $0.tab == tab && $0.choice == set }.map(\.id)]
+                                    fill(&c, board.mark(item, tab: tab, set: set))
+                                    return c
+                                }
+                            } else { fill(&t, board.mark(item, tab: tab)) }
                             return t
                         }
                     }

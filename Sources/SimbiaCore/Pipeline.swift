@@ -28,8 +28,24 @@ public enum Pipeline {
         /// The tab of its card it is shown on, e.g. "Листы" for a character's or a location's sheets beside the faces or
         /// the place itself; nil = the card's first tab (a take labelled as a sheet goes to the sheets' tab by itself).
         public var group: String?
+        /// The choice it is one variant of, when its tab asks for several choices ("до", "дом", "парковка"): the takes of
+        /// one set are the alternatives, and the person picks and marks each set on its own. nil = read from the label
+        /// ("до · 1" and "до · 2" are the set "до").
+        public var set: String?
 
-        public init(id: String, path: String, label: String? = nil, group: String? = nil) { self.id = id; self.path = path; self.label = label; self.group = group }
+        public init(id: String, path: String, label: String? = nil, group: String? = nil, set: String? = nil) {
+            self.id = id; self.path = path; self.label = label; self.group = group; self.set = set
+        }
+
+        /// The set it belongs to: the one given, else its label without the variant's number or letter at its end
+        /// ("после v1 · 2 ★" → "после v1", "лист 1" → "лист", "Вариант B" → "Вариант"); a label with no such ending is a
+        /// set of its own.
+        public var choice: String {
+            if let set, !set.trimmingCharacters(in: .whitespaces).isEmpty { return set.trimmingCharacters(in: .whitespaces) }
+            let name = (label ?? id).replacingOccurrences(of: "★", with: "").trimmingCharacters(in: .whitespaces)
+            guard let end = name.range(of: #"(\s*·\s*|\s+)(\d{1,2}|[A-Da-dА-Га-г])$"#, options: .regularExpression), end.lowerBound > name.startIndex else { return name }
+            return String(name[..<end.lowerBound])
+        }
 
         /// The tab's key: the group given, else "sheet" for a take labelled as a sheet or a grid, else "" (the first tab).
         public var tab: String {
@@ -135,16 +151,20 @@ public enum Pipeline {
         public var at: Date
         /// The item's tab the mark is about (`Take.tab`); nil = its first tab.
         public var tab: String?
+        /// On a tab with several choices: the set of takes the mark is about (`Take.choice`); nil = the whole tab.
+        public var set: String?
 
         public init(item: String, stage: Stage, mark: Verdict, note: String = "", take: String? = nil, t: Double? = nil, version: Int, at: Date = Date(),
-                    tab: String? = nil) {
+                    tab: String? = nil, set: String? = nil) {
             self.item = item; self.stage = stage; self.mark = mark; self.note = note; self.take = take; self.t = t; self.version = version; self.at = at
-            self.tab = tab
+            self.tab = tab; self.set = set
         }
 
-        /// How the board keeps it: by item and tab.
-        public var key: String { Mark.key(item, tab ?? "") }
-        public static func key(_ item: String, _ tab: String) -> String { tab.isEmpty ? item : item + "\u{1}" + tab }
+        /// How the board keeps it: by item, tab and set.
+        public var key: String { Mark.key(item, tab ?? "", set ?? "") }
+        public static func key(_ item: String, _ tab: String, _ set: String = "") -> String {
+            (tab.isEmpty && set.isEmpty ? item : item + "\u{1}" + tab) + (set.isEmpty ? "" : "\u{2}" + set)
+        }
     }
 
     /// The app's own record: the stages the person confirmed.
@@ -174,26 +194,34 @@ public enum Pipeline {
 
         /// The mark on a tab of an item, when it was made on that tab as it is now. (A mark from before tabs is the first
         /// tab's.)
-        public func mark(_ item: Item, tab: String) -> Mark? {
-            let found = marks[Mark.key(item.id, tab)] ?? (tab == item.tabs.first ? marks[item.id] : nil)
-            guard let found, found.version == item.version(of: tab) else { return nil }
+        /// `set`: one of the tab's choices (`Item.sets`), "" on a tab that is decided as a whole.
+        public func mark(_ item: Item, tab: String, set: String = "") -> Mark? {
+            // (a mark made on the whole tab before it asked for several choices is the mark of its take's set)
+            let whole = set.isEmpty ? nil : marks[Mark.key(item.id, tab)].flatMap { m in
+                item.takes.contains { $0.id == m.take && $0.tab == tab && $0.choice == set } ? m : nil
+            }
+            let found = marks[Mark.key(item.id, tab, set)] ?? whole ?? (set.isEmpty && tab == item.tabs.first ? marks[item.id] : nil)
+            guard let found, found.version == item.version(of: tab, set: set) else { return nil }
             return found
         }
 
         /// The mark on an item's first tab.
         public func mark(_ item: Item) -> Mark? { mark(item, tab: item.tabs.first ?? "") }
 
-        /// An item's marks, tab by tab (nil = that tab still waits).
-        public func marks(_ item: Item) -> [(tab: String, mark: Mark?)] { item.tabs.map { ($0, mark(item, tab: $0)) } }
+        /// An item's marks, decision by decision: tab by tab, and on a tab with several choices set by set (nil = that
+        /// one still waits).
+        public func marks(_ item: Item) -> [(tab: String, set: String, mark: Mark?)] {
+            item.tabs.flatMap { tab in item.sets(of: tab).map { (tab, $0, mark(item, tab: tab, set: $0)) } }
+        }
 
-        /// A tab of the item still waits for a decision.
-        public func waits(_ item: Item) -> Bool { item.tabs.contains { mark(item, tab: $0) == nil } }
+        /// A decision about the item is still waited for.
+        public func waits(_ item: Item) -> Bool { marks(item).contains { $0.mark == nil } }
 
-        /// The item as a whole: nil while a tab waits, else «fix» when any tab is to fix, «reject» when any is rejected,
-        /// «good» when all are.
-        public func verdict(_ item: Item) -> Verdict? {
-            let all = marks(item).map { $0.mark?.mark }
-            guard !all.contains(nil) else { return nil }
+        /// The item as a whole (`tab`: one of its tabs): nil while a decision waits, else «fix» when any is to fix,
+        /// «reject» when any is rejected, «good» when all are.
+        public func verdict(_ item: Item, tab: String? = nil) -> Verdict? {
+            let all = marks(item).filter { tab == nil || $0.tab == tab }.map { $0.mark?.mark }
+            guard !all.isEmpty, !all.contains(nil) else { return nil }
             return all.contains(.fix) ? .fix : all.contains(.reject) ? .reject : .good
         }
 
@@ -299,16 +327,17 @@ public enum Pipeline {
     // MARK: The person's side (the app)
 
     /// A mark's file: the item's name, and its tab's after a «~» when it is not the unnamed one.
-    private static func markFile(_ item: String, _ tab: String) -> String {
-        "marks/" + name(item) + (tab.isEmpty ? "" : "~" + name(tab)) + ".json"
+    /// (and its set's after one more, on a tab with several choices)
+    private static func markFile(_ item: String, _ tab: String, _ set: String) -> String {
+        "marks/" + name(item) + (tab.isEmpty && set.isEmpty ? "" : "~" + name(tab)) + (set.isEmpty ? "" : "~" + name(set)) + ".json"
     }
 
     public static func save(_ mark: Mark, root: URL, ad: String) throws {
-        try write(mark, to: folder(root: root, ad: ad).appending(path: markFile(mark.item, mark.tab ?? "")))
+        try write(mark, to: folder(root: root, ad: ad).appending(path: markFile(mark.item, mark.tab ?? "", mark.set ?? "")))
     }
 
-    public static func removeMark(item: String, tab: String = "", root: URL, ad: String) {
-        try? FileManager.default.removeItem(at: folder(root: root, ad: ad).appending(path: markFile(item, tab)))
+    public static func removeMark(item: String, tab: String = "", set: String = "", root: URL, ad: String) {
+        try? FileManager.default.removeItem(at: folder(root: root, ad: ad).appending(path: markFile(item, tab, set)))
     }
 
     public static func confirm(_ stage: Stage, _ on: Bool, root: URL, ad: String) throws {
@@ -337,6 +366,12 @@ public enum Pipeline {
                 for tab in item.tabs {
                     let was = old.takes.filter { $0.tab == tab }, now = item.takes.filter { $0.tab == tab }
                     versions[tab] = was.isEmpty ? 1 : was == now ? old.version(of: tab) : old.version(of: tab) + 1
+                    // and choice by choice: a pair replaced is asked about again, the pairs beside it stand
+                    for set in item.sets(of: tab) where !set.isEmpty {
+                        let was = was.filter { $0.choice == set }, now = now.filter { $0.choice == set }
+                        let before = old.version(of: tab, set: set)
+                        versions[Pipeline.Item.slot(tab, set)] = was.isEmpty ? 1 : was == now ? before : before + 1
+                    }
                 }
                 item.tabVersions = versions
                 item.version = old.takes == item.takes ? old.version : old.version + 1
@@ -373,6 +408,24 @@ extension Pipeline.Item {
         return out.isEmpty ? [""] : out
     }
 
-    /// The version of one of its tabs.
-    public func version(of tab: String) -> Int { tabVersions?[tab] ?? version }
+    /// The choices a tab asks for: the sets of its takes, in their order, when there are several and at least one has
+    /// variants to choose between ("до · 1 / до · 2", "дом · 1 / дом · 2"); else one unnamed choice — the tab as a whole.
+    public func sets(of tab: String) -> [String] {
+        var out: [String] = [], many = false
+        for take in takes where take.tab == tab {
+            if out.contains(take.choice) { many = true } else { out.append(take.choice) }
+        }
+        return out.count > 1 && many ? out : [""]
+    }
+
+    /// The choice a take is a variant of: its set on a tab with several choices, else "".
+    public func set(of take: Pipeline.Take) -> String { sets(of: take.tab) == [""] ? "" : take.choice }
+
+    /// A choice's name in `tabVersions`.
+    public static func slot(_ tab: String, _ set: String) -> String { set.isEmpty ? tab : tab + " › " + set }
+
+    /// The version of one of its tabs, or of one choice on it.
+    public func version(of tab: String, set: String = "") -> Int {
+        (set.isEmpty ? nil : tabVersions?[Pipeline.Item.slot(tab, set)]) ?? tabVersions?[tab] ?? version
+    }
 }

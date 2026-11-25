@@ -253,4 +253,38 @@ final class RenderTests: XCTestCase {
         XCTAssertNil(board.mark(her, tab: "Листы"))
         XCTAssertEqual(board.mark(her, tab: "")?.mark, .good)
     }
+
+    /// A tab with pairs of variants asks for a choice per pair: each is marked on its own, and a pair replaced is asked
+    /// about again while the others stand.
+    func testChoicesOnATab() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "simbia-sets-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func take(_ id: String, _ label: String) -> Pipeline.Take { Pipeline.Take(id: id, path: "/\(id).jpg", label: label, group: "Одежда") }
+        let face = Pipeline.Take(id: "f1", path: "/f.jpg")
+        let park = [take("p1", "парковка, шарф · 1 ★"), take("p2", "парковка, шарф · 2")], home = [take("h1", "дом · 1"), take("h2", "дом · 2 ★")]
+        try Pipeline.post(stage: .cast, name: nil, items: [Pipeline.Item(id: "d", scene: "S1", label: "Дениз", takes: [face] + park + home)], root: root, ad: "t2")
+        var board = Pipeline.load(root: root, ad: "t2")
+        var d = try XCTUnwrap(board.items(.cast).first)
+        XCTAssertEqual(d.sets(of: "Одежда"), ["парковка, шарф", "дом"])
+        XCTAssertEqual(d.sets(of: ""), [""])
+        XCTAssertEqual(Pipeline.Take(id: "x", path: "", label: "после v1 · 2").choice, "после v1")
+        XCTAssertEqual(Pipeline.Take(id: "x", path: "", label: "обратный план (B)").choice, "обратный план (B)")
+        XCTAssertEqual(board.marks(d).count, 3)
+        try Pipeline.save(Pipeline.Mark(item: "d", stage: .cast, mark: .good, take: "p2", version: 1, tab: "Одежда", set: "парковка, шарф"), root: root, ad: "t2")
+        try Pipeline.save(Pipeline.Mark(item: "d", stage: .cast, mark: .fix, note: "темнее", take: "h1", version: 1, tab: "Одежда", set: "дом"), root: root, ad: "t2")
+        board = Pipeline.load(root: root, ad: "t2")
+        XCTAssertEqual(board.mark(d, tab: "Одежда", set: "парковка, шарф")?.take, "p2")
+        XCTAssertEqual(board.verdict(d, tab: "Одежда"), .fix)
+        XCTAssertNil(board.verdict(d))                                       // the face still waits
+        // the home pair comes anew: only it is asked about again
+        let home2 = [take("h3", "дом · 1"), take("h4", "дом · 2")]
+        try Pipeline.post(stage: .cast, name: nil, items: [Pipeline.Item(id: "d", scene: "S1", label: "Дениз", takes: [face] + park + home2)], root: root, ad: "t2")
+        board = Pipeline.load(root: root, ad: "t2")
+        d = try XCTUnwrap(board.items(.cast).first)
+        XCTAssertNil(board.mark(d, tab: "Одежда", set: "дом"))
+        XCTAssertEqual(board.mark(d, tab: "Одежда", set: "парковка, шарф")?.mark, .good)
+        // takes that are not variants of each other: the tab is decided as a whole, as before
+        let sides = [take("s1", "обратный план (B)"), take("s2", "боковой справа (S)")]
+        XCTAssertEqual(Pipeline.Item(id: "l", label: "L", takes: sides).sets(of: "Одежда"), [""])
+    }
 }

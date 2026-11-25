@@ -125,6 +125,12 @@ extension Job {
         (item.id == pipelineItem ? item.takes.first { $0.id == pipelineTake }?.tab : nil) ?? item.tabs.first ?? ""
     }
 
+    /// The choice on show, on a tab that asks for several: the set of the take in the preview ("" = the tab as a whole).
+    func pipelineSet(of item: Pipeline.Item) -> String {
+        guard item.id == pipelineItem, let take = item.takes.first(where: { $0.id == pipelineTake }) else { return item.sets(of: pipelineTab(of: item)).first ?? "" }
+        return item.set(of: take)
+    }
+
     var selectedPipelineTake: Pipeline.Take? {
         guard let item = selectedPipelineItem else { return nil }
         return item.takes.first { $0.id == pipelineTake } ?? item.takes.first
@@ -144,10 +150,11 @@ extension Job {
         guard let root = workspace?.root, let ad = pipelineAd, let item = selectedPipelineItem else { return }
         let moment = item.kind == "image" ? nil : pipelinePlayer.currentTime().seconds
         // the decision is about the tab on show (a character's faces, or their sheets)
-        let tab = pipelineTab(of: item)
+        // (and, on a tab with several choices, about the pair the shown take is of)
+        let tab = pipelineTab(of: item), set = pipelineSet(of: item)
         let mark = Pipeline.Mark(item: item.id, stage: pipelineStage, mark: verdict, note: note.trimmingCharacters(in: .whitespacesAndNewlines),
                                  take: pipelineTake, t: moment.flatMap { $0.isFinite && $0 > 0.05 ? ($0 * 100).rounded() / 100 : nil },
-                                 version: item.version(of: tab), tab: tab.isEmpty ? nil : tab)
+                                 version: item.version(of: tab, set: set), tab: tab.isEmpty ? nil : tab, set: set.isEmpty ? nil : set)
         do {
             try Pipeline.save(mark, root: root, ad: ad)
             // a stage with something to fix is not a finished stage
@@ -180,7 +187,7 @@ extension Job {
 
     func clearPipelineMark() {
         guard let root = workspace?.root, let ad = pipelineAd, let item = selectedPipelineItem else { return }
-        Pipeline.removeMark(item: item.id, tab: pipelineTab(of: item), root: root, ad: ad)
+        Pipeline.removeMark(item: item.id, tab: pipelineTab(of: item), set: pipelineSet(of: item), root: root, ad: ad)
         refreshPipeline()
     }
 
@@ -279,11 +286,38 @@ struct PipelineGrid: View {
                     let shown = item.takes.filter { $0.tab == tab }
                     if tabs.count > 1 { tabRow(item, tabs, tab, stage) }
                     let wide = shown.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > shown.count
+                    let columns = [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)]
+                    let sets = item.sets(of: tab)
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? 230 : 138, maximum: wide ? 330 : 190), spacing: 12, alignment: .top)], spacing: 12) {
-                            ForEach(Array(shown.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
+                        if sets.count > 1 {
+                            // a tab that asks for several choices: each pair of variants under its own name, marked on its own
+                            // — a cell per choice, its variants inside as A, B…
+                            FlowChips(spacing: 12) {
+                                ForEach(sets, id: \.self) { set in
+                                    let mine = shown.filter { $0.choice == set }
+                                    let lit = job.pipelineSet(of: item) == set
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        setHead(item, tab, set, mine.count)
+                                        HStack(alignment: .top, spacing: 8) {
+                                            ForEach(Array(mine.enumerated()), id: \.element.id) { k, take in
+                                                takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16, name: Self.letter(k))
+                                                    .frame(width: wide ? 250 : 150)
+                                            }
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(Color.white.opacity(lit ? 0.07 : 0.03), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(lit ? Color.white.opacity(0.35) : Theme.rowStroke, lineWidth: 1))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 8)
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 12) {
+                                ForEach(Array(shown.enumerated()), id: \.element.id) { k, take in takeCard(item, take, k, box: wide ? 16.0 / 9 : 9.0 / 16) }
+                            }
+                            .padding(.bottom, 8)
                         }
-                        .padding(.bottom, 8)
                     }
                 }
             }
@@ -400,16 +434,16 @@ struct PipelineGrid: View {
                 Button {
                     let mine = item.takes.filter { $0.tab == tab }
                     // the take the person marked or the session recommends, when it is on this tab
-                    let chosen = [job.board?.mark(item, tab: tab)?.take, item.pick].compactMap { $0 }.first { id in mine.contains { $0.id == id } }
+                    let chosen = [job.board?.mark(item, tab: tab, set: item.sets(of: tab).first ?? "")?.take, item.pick].compactMap { $0 }.first { id in mine.contains { $0.id == id } }
                     if let take = chosen ?? mine.first?.id { job.select(item, take: take) }
                 } label: {
                     HStack(spacing: 5) {
                         Text(tabName(tab, stage)).font(.system(size: 12.5, weight: .semibold))
                         Text("\(count)").font(.system(size: 11, weight: .semibold)).opacity(0.55)
-                        // each tab is decided on its own
-                        if let mark = job.board?.mark(item, tab: tab) {
-                            Image(systemName: mark.mark.icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
-                                .frame(width: 16, height: 16).background(mark.mark.tint, in: Circle())
+                        // each tab is decided on its own (one with several choices: once all of them are)
+                        if let mark = job.board?.verdict(item, tab: tab) {
+                            Image(systemName: mark.icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 16, height: 16).background(mark.tint, in: Circle())
                         } else {
                             Circle().fill(Color(red: 1, green: 0.74, blue: 0.25)).frame(width: 7, height: 7)
                         }
@@ -423,6 +457,26 @@ struct PipelineGrid: View {
             Spacer(minLength: 0)
         }
     }
+
+    /// Over one choice's variants: its name, how many there are, and its own mark (the one being decided now is lit).
+    private func setHead(_ item: Pipeline.Item, _ tab: String, _ set: String, _ count: Int) -> some View {
+        let on = job.pipelineSet(of: item) == set
+        return HStack(spacing: 6) {
+            Text(set).font(.system(size: 12.5, weight: .bold)).foregroundStyle(on ? Theme.text : Theme.muted)
+            Text("\(count)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
+            if let mark = job.board?.mark(item, tab: tab, set: set) {
+                Image(systemName: mark.mark.icon).font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                    .frame(width: 16, height: 16).background(mark.mark.tint, in: Circle())
+                if !mark.note.isEmpty { Text(mark.note).font(.system(size: 11.5)).foregroundStyle(Theme.muted).lineLimit(1) }
+            } else {
+                Circle().fill(Color(red: 1, green: 0.74, blue: 0.25)).frame(width: 7, height: 7)
+                    .help(job.t("ждёт тебя", "waiting for you", "en attente"))
+            }
+        }
+    }
+
+    /// A variant's name inside its cell: A, B, C…
+    static func letter(_ index: Int) -> String { index < 26 ? String(UnicodeScalar(UInt8(65 + index))) : "\(index + 1)" }
 
     private func tabName(_ tab: String, _ stage: Pipeline.Stage) -> String {
         switch tab {
@@ -505,9 +559,9 @@ struct PipelineGrid: View {
 
     /// One take of the picked scene as a card of the grid: the one in the preview is outlined, the session's
     /// pick starred, the one the person marked carries the mark.
-    private func takeCard(_ item: Pipeline.Item, _ take: Pipeline.Take, _ index: Int, box: CGFloat) -> some View {
+    private func takeCard(_ item: Pipeline.Item, _ take: Pipeline.Take, _ index: Int, box: CGFloat, name: String? = nil) -> some View {
         let on = take.id == job.pipelineTake
-        let mark = job.board?.mark(item, tab: take.tab).flatMap { $0.take == take.id ? $0 : nil }
+        let mark = job.board?.mark(item, tab: take.tab, set: item.set(of: take)).flatMap { $0.take == take.id ? $0 : nil }
         return Button { job.select(item, take: take.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.aspectRatio(box, contentMode: .fit)
@@ -525,8 +579,8 @@ struct PipelineGrid: View {
                         }
                     }
                 HStack(spacing: 5) {
-                    Text(take.label ?? job.t("Дубль \(index + 1)", "Take \(index + 1)", "Prise \(index + 1)")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-                    if item.pick == take.id {
+                    Text(name ?? take.label ?? job.t("Дубль \(index + 1)", "Take \(index + 1)", "Prise \(index + 1)")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    if item.pick == take.id || (name != nil && (take.label ?? "").contains("★")) {
                         Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3))
                             .help(job.t("Этот дубль советует сессия", "The session recommends this take", "La session recommande cette prise"))
                     }
@@ -642,7 +696,7 @@ struct MarkBar: View {
     @Namespace private var shape
 
     var body: some View {
-        let current = job.board?.mark(item, tab: job.pipelineTab(of: item))
+        let current = job.board?.mark(item, tab: job.pipelineTab(of: item), set: job.pipelineSet(of: item))
         let pending = job.pipelinePending
         HStack(spacing: 10) {
             if let pending {
