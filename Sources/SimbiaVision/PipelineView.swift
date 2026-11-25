@@ -65,8 +65,8 @@ extension Theme {
 extension Job {
     /// The ad the open project belongs to ("VD 10 …" → "vd10"); the pipeline's folder is the workspace's.
     var pipelineAd: String? {
-        guard workspace != nil, let url = projectURL else { return nil }
-        return Pipeline.ad(forProjectNamed: url.deletingPathExtension().lastPathComponent)
+        guard let root = workspace?.root, let url = projectURL else { return nil }
+        return Pipeline.ad(forProjectNamed: url.deletingPathExtension().lastPathComponent, root: root)
     }
 
     /// Looked at twice a second with the project file: a session posted a stage, or picked the marks up.

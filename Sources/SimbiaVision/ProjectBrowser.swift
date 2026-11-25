@@ -9,6 +9,8 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
     let name: String
     /// "VD 12 DEMO AD - HOOK" → 12 and "DEMO AD" (before " - "); nil without a number.
     let number: Int?
+    /// "VD 5-8 FIRMING - …" is four videos in one project: 5 and 8.
+    let last: Int?
     let category: String
     var status: ProjectStatus
     var tasks: [ProjectTask]
@@ -28,7 +30,10 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
         self.url = url
         name = url.deletingPathExtension().lastPathComponent
         let parts = name.split(separator: " ", maxSplits: 2).map(String.init)
-        number = parts.count > 1 && parts[0] == "VD" ? Int(parts[1]) : nil
+        let numbers = parts.count > 1 && parts[0].uppercased() == "VD" && parts[1].allSatisfy({ $0.isNumber || $0 == "-" || $0 == "–" })
+            ? parts[1].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } : []
+        number = numbers.first
+        last = numbers.count == 2 && numbers[1] > numbers[0] ? numbers[1] : numbers.first
         let rest = number != nil && parts.count > 2 ? parts[2] : name
         category = rest.components(separatedBy: " - ").first ?? rest
         status = ProjectStatus(p.status)
@@ -44,6 +49,9 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
         revision = p.revision
         savedBy = p.savedBy
     }
+
+    /// "12", or "5–8" for a project of several videos.
+    var label: String? { number.map { n in last.map { $0 != n ? "\(n)–\($0)" : "\(n)" } ?? "\(n)" } }
 
     static func scan(_ folder: URL) -> [ProjectCard] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
@@ -99,12 +107,12 @@ struct ProjectCard: Identifiable, Equatable, Sendable {
         var out: [[ProjectCard]] = []
         for card in numbered {
             if let last = out.last?.last, let n = last.number, card.category == last.category,
-               card.number! - n <= 1, Set(out[out.count - 1].compactMap(\.number)).union([card.number!]).count <= 4 {
+               last.last == n, card.last == card.number, card.number! - n <= 1, Set(out[out.count - 1].compactMap(\.number)).union([card.number!]).count <= 4 {
                 out[out.count - 1].append(card)
             } else { out.append([card]) }
         }
         var titled = out.reversed().map { group -> ProjectBatch in
-            let a = group.first!.number!, b = group.last!.number!
+            let a = group.first!.number!, b = group.last!.last ?? group.last!.number!
             return ProjectBatch(title: (a == b ? "VD \(a)" : "VD \(a)–\(b)") + " · " + group[0].category, cards: group)
         }
         let other = cards.filter { $0.number == nil }.sorted { $0.name < $1.name }
@@ -406,7 +414,7 @@ private struct ProjectTile: View {
                     .frame(width: side, height: side)
             }
             LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-            Text(card.number.map(String.init) ?? String(card.name.prefix(3)))
+            Text(card.label ?? String(card.name.prefix(3)))
                 .font(.system(size: 10.5, weight: .heavy).monospacedDigit()).foregroundStyle(.white).padding(4)
             if open {
                 Circle().fill(Color.white).frame(width: 8, height: 8).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))

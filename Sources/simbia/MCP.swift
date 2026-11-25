@@ -275,7 +275,8 @@ enum MCPServer {
 
         case "pipeline_read":
             guard let w = needWorkspace() else { return noWorkspace }
-            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty else { return (text("ad is needed"), true) }
+            guard let named = a["ad"] as? String, !Pipeline.slug(named).isEmpty else { return (text("ad is needed"), true) }
+            let ad = Pipeline.known(named, root: w.root)
             let board = Pipeline.load(root: w.root, ad: ad)
             let only = (a["stage"] as? String).flatMap(Pipeline.Stage.init(rawValue:))
             let stages = Pipeline.Stage.allCases.filter { board.stages[$0] != nil && (only == nil || only == $0) }
@@ -320,7 +321,8 @@ enum MCPServer {
 
         case "blocking_dress":
             guard let w = needWorkspace() else { return noWorkspace }
-            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty else { return (text("ad is needed"), true) }
+            guard let named = a["ad"] as? String, !Pipeline.slug(named).isEmpty else { return (text("ad is needed"), true) }
+            let ad = Pipeline.known(named, root: w.root)
             guard var file = BlockingScene.load(root: w.root, ad: ad) else { return (text("\(Pipeline.slug(ad)) has no 3D scenes yet — the person makes them in the app's 3D tab"), true) }
             func listing() -> String {
                 json(file.scenes.map { scene in

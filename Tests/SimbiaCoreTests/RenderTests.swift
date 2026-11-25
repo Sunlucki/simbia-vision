@@ -256,6 +256,24 @@ final class RenderTests: XCTestCase {
 
     /// A tab with pairs of variants asks for a choice per pair: each is marked on its own, and a pair replaced is asked
     /// about again while the others stand.
+    func testAdOfAProjectNamedWithARange() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "simbia-ad-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for ad in ["vd1", "vd5", "vd5-8firming", "vd5-8firming-afterweightloss", "vd10"] {
+            let stages = Pipeline.folder(root: root, ad: ad).appending(path: "stages")
+            if ad != "vd5-8firming-afterweightloss" { try FileManager.default.createDirectory(at: stages, withIntermediateDirectories: true) }
+            else { try FileManager.default.createDirectory(at: stages.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        }
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 5-8 FIRMING - AFTER WEIGHT LOSS"), "vd5-8")
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 5-8 FIRMING - AFTER WEIGHT LOSS", root: root), "vd5-8firming")
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 10 MICRODRAMA - PAIN · FINAL 1080", root: root), "vd10")
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 12 MICRODRAMA - PAIN", root: root), "vd12")
+        XCTAssertEqual(Pipeline.ad(forProjectNamed: "VD 5 LIPSTICK - HOOK", root: root), "vd5")
+        XCTAssertEqual(Pipeline.known("VD 5-8 FIRMING - AFTER WEIGHT LOSS", root: root), "vd5-8firming")
+        XCTAssertEqual(Pipeline.known("VD 5-8 FIRMING", root: root), "vd5-8firming")
+        XCTAssertEqual(Pipeline.known("VD 20", root: root), "vd20")
+    }
+
     func testChoicesOnATab() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "simbia-sets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

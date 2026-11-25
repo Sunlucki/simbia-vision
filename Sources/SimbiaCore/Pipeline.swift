@@ -248,10 +248,36 @@ public enum Pipeline {
 
     // MARK: Folders
 
-    /// "VD 10 MICRODRAMA - PAIN" → "vd10": the ad a project belongs to, from its name.
+    /// "VD 10 MICRODRAMA - PAIN" → "vd10", "VD 5-8 FIRMING - …" → "vd5-8": the ad a project belongs to, from its name.
     public static func ad(forProjectNamed name: String) -> String? {
-        guard let match = name.range(of: #"(?i)\bvd\s*\d+"#, options: .regularExpression) else { return nil }
-        return name[match].lowercased().filter { !$0.isWhitespace }
+        guard let match = name.range(of: #"(?i)\bvd\s*\d+(\s*[-–]\s*\d+)?"#, options: .regularExpression) else { return nil }
+        return name[match].lowercased().replacingOccurrences(of: "–", with: "-").filter { !$0.isWhitespace }
+    }
+
+    /// The same, looking at the folders that are there: sessions name an ad as they like ("VD 5-8 FIRMING"), so the
+    /// folder with stages whose name begins the project's — and begins with its number — is the project's ad.
+    public static func ad(forProjectNamed name: String, root: URL) -> String? {
+        guard let base = ad(forProjectNamed: name) else { return nil }
+        let whole = slug(name)
+        guard let from = whole.range(of: base) else { return base }
+        let tail = String(whole[from.lowerBound...])
+        let fm = FileManager.default
+        let found = ads(root: root).filter { ad in
+            guard ad.hasPrefix(base), tail.hasPrefix(ad) else { return false }
+            if ad.count > base.count, let next = ad.dropFirst(base.count).first, next.isNumber { return false }      // "vd10" is not "vd1"
+            return fm.fileExists(atPath: folder(root: root, ad: ad).appending(path: "stages").path)
+        }
+        return found.max { $0.count < $1.count } ?? base
+    }
+
+    /// What a session calls an ad, as the folder it means: a project's whole name finds the folder its stages are in
+    /// ("VD 5-8 FIRMING - AFTER WEIGHT LOSS" → "vd5-8firming"); a name with stages of its own, or a new one, stays.
+    public static func known(_ ad: String, root: URL) -> String {
+        let fm = FileManager.default
+        func staged(_ ad: String) -> Bool { fm.fileExists(atPath: folder(root: root, ad: ad).appending(path: "stages").path) }
+        if staged(ad) { return slug(ad) }
+        if let other = Self.ad(forProjectNamed: ad, root: root), staged(other) { return other }
+        return slug(ad)
     }
 
     /// "S3", "S3–S8", "s3b" → 3; no scene → after every scene.

@@ -197,7 +197,7 @@ private struct RecentTile: View {
                     Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill).frame(width: side, height: side)
                 }
                 LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-                Text(card.number.map(String.init) ?? "")
+                Text(card.label ?? "")
                     .font(.system(size: 10.5, weight: .heavy).monospacedDigit()).foregroundStyle(.white).padding(5)
             }
             .frame(width: side, height: side)
