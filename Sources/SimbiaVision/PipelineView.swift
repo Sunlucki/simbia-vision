@@ -251,7 +251,7 @@ struct PipelineGrid: View {
                 // every stage is looked at take by take: its items (scenes, people, clips…) are the row to switch between, in
                 // the order of the story, and the picked one's takes fill the grid, all at once
                 scenes(items)
-                if let item = job.selectedPipelineItem { about(item, among: items, always: stage == .cast) }
+                if let item = job.selectedPipelineItem { about(item, among: items, always: stage == .cast || stage == .mood, scene: stage != .cast) }
                 if let item = job.selectedPipelineItem {
                     let wide = item.takes.filter { (aspects[item.id + "/" + $0.id] ?? 0) > 1.15 }.count * 2 > item.takes.count
                     ScrollView {
@@ -368,20 +368,22 @@ struct PipelineGrid: View {
         return nil
     }
 
-    /// Under the row of cards, about the picked one: who they are, what they do in the story, and who they are tied to
+    /// Under the row of cards, about the picked one: who they are (`scene`: what the scene is), what they do in the story
+    /// (what happens in it), and who they are tied to
     /// (those cards carry the tie's mark in the row; a click on a name goes to them). `always`: the cast shows it even
     /// when the session has written nothing yet.
-    @ViewBuilder private func about(_ item: Pipeline.Item, among items: [Pipeline.Item], always: Bool) -> some View {
+    @ViewBuilder private func about(_ item: Pipeline.Item, among items: [Pipeline.Item], always: Bool, scene: Bool) -> some View {
         let text = item.about ?? (always ? item.note : nil)
         let ties: [(other: Pipeline.Item, how: String)] = items.compactMap { other in Self.tie(between: item, and: other).map { (other, $0) } }
         if always || text != nil || item.role != nil || !ties.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
-                line("person.text.rectangle", text ?? job.t("Описания пока нет — сессия добавит его.", "No description yet — a session will add it.", "Pas encore de description."),
+                line(scene ? "text.alignleft" : "person.text.rectangle", text ?? job.t("Описания пока нет — сессия добавит его.", "No description yet — a session will add it.", "Pas encore de description."),
                      dim: text == nil)
                 if let role = item.role, !role.isEmpty {
-                    line("theatermasks", role, dim: false)
+                    line(scene ? "film" : "theatermasks", role, dim: false)
                 } else if always {
-                    line("theatermasks", job.t("Роль не указана.", "No role given.", "Rôle non indiqué."), dim: true)
+                    line(scene ? "film" : "theatermasks", scene ? job.t("Что происходит в сцене, не указано.", "What happens in the scene is not given.", "Ce qui se passe n’est pas indiqué.")
+                         : job.t("Роль не указана.", "No role given.", "Rôle non indiqué."), dim: true)
                 }
                 if !ties.isEmpty {
                     HStack(alignment: .center, spacing: 8) {
@@ -401,7 +403,8 @@ struct PipelineGrid: View {
                         }
                     }
                 } else if always {
-                    line("link", job.t("Связей с другими персонажами нет.", "Tied to no one.", "Aucun lien."), dim: true)
+                    line("link", scene ? job.t("Связей с другими сценами нет.", "Tied to no other scene.", "Aucun lien avec une autre scène.")
+                         : job.t("Связей с другими персонажами нет.", "Tied to no one.", "Aucun lien."), dim: true)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
