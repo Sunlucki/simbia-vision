@@ -287,7 +287,7 @@ public struct Shot: Codable, Equatable, Identifiable, Sendable {
         guard let i = keys.firstIndex(where: { $0.t >= t }) else { return (last.scale, last.panX, last.panY) }
         let a = keys[i - 1], b = keys[i]
         let u = Bend.apply(b.t - a.t > 0.0001 ? (t - a.t) / (b.t - a.t) : 1, a.ease ?? 0)
-        let e = u * u * (3 - 2 * u)
+        let e = a.linear == true ? u : u * u * (3 - 2 * u)
         return (a.scale + (b.scale - a.scale) * e, a.panX + (b.panX - a.panX) * e, a.panY + (b.panY - a.panY) * e)
     }
 
@@ -523,6 +523,9 @@ public struct CropKey: Codable, Equatable, Sendable {
     public var panY: Double
     /// How the move from this key to the next one runs (`Bend`): above 0 most of it early, below 0 late; nil = even.
     public var ease: Double?
+    /// The run to the next key is even, with no slowing at either end: a path that follows something (`FaceTrack`),
+    /// where the frame must not stop at every key. nil = eased, as a key set by hand.
+    public var linear: Bool?
 
     public init(t: Double, scale: Double, panX: Double, panY: Double) {
         self.t = t; self.scale = scale; self.panX = panX; self.panY = panY

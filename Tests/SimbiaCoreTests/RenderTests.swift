@@ -256,6 +256,37 @@ final class RenderTests: XCTestCase {
 
     /// A tab with pairs of variants asks for a choice per pair: each is marked on its own, and a pair replaced is asked
     /// about again while the others stand.
+    func testFrameFollowsAFace() throws {
+        // a face that walks from the left of a 1920×1080 picture to the right in 4 s, with the detector's jitter
+        let image = CGSize(width: 1920, height: 1080), canvas = CGSize(width: 1080, height: 1920)
+        let samples = (0...40).map { i -> FaceTrack.Sample in
+            let t = Double(i) * 0.1, x = 0.3 + 0.4 * t / 4 + (i % 2 == 0 ? 0.002 : -0.002)
+            return FaceTrack.Sample(t: 10 + t, rect: CGRect(x: x - 0.05, y: 0.3, width: 0.1, height: 0.18))
+        }
+        // the box (607.5 px wide of 1920) starts centred on the face
+        let ox = 1920 - 1080.0 * 1080 / 1920
+        let pan0 = (0.3 * 1920 - 607.5 / 2) / ox * 2 - 1
+        let keys = FaceTrack.keys(samples, seedTime: 10, scale: 1, panX: pan0, panY: 0, image: image, canvas: canvas)
+        XCTAssertGreaterThanOrEqual(keys.count, 2)
+        XCTAssertLessThan(keys.count, 12)                                 // thinned, not a key per sample
+        XCTAssertTrue(keys.allSatisfy { $0.linear == true && $0.scale == 1 && $0.panY == 0 })
+        XCTAssertEqual(keys.first!.t, 10, accuracy: 0.001)
+        XCTAssertEqual(keys.last!.t, 14, accuracy: 0.001)
+        // the frame's centre stays on the face all the way (within 2 % of the picture: the steadying rounds the ends)
+        var shot = Shot(id: "s", start: 0, end: 4, src: "a.mov")
+        shot.inPoint = 10; shot.keys = keys
+        for i in stride(from: 0, through: 40, by: 5) {
+            let f = shot.framing(at: Double(i) * 0.1)
+            let centre = (ox * (1 + f.panX) / 2 + 607.5 / 2) / 1920
+            XCTAssertEqual(centre, 0.3 + 0.4 * Double(i) / 40, accuracy: 0.02)
+        }
+        // a face at the picture's edge: the box stops at the edge
+        let edge = FaceTrack.keys([FaceTrack.Sample(t: 0, rect: CGRect(x: 0.5, y: 0.3, width: 0.1, height: 0.2)),
+                                   FaceTrack.Sample(t: 1, rect: CGRect(x: 0.93, y: 0.3, width: 0.1, height: 0.2))],
+                                  seedTime: 0, scale: 1, panX: 0, panY: 0, image: image, canvas: canvas, smooth: 0)
+        XCTAssertEqual(edge.last!.panX, 1, accuracy: 0.0001)
+    }
+
     func testAdOfAProjectNamedWithARange() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "simbia-ad-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

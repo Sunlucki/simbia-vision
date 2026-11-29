@@ -113,6 +113,27 @@ import SimbiaCore
         case "crop":                           // crop <shot id>: the crop window on that shot | crop: which shot is in it
             if parts.count > 1 { job.beginCrop(parts[1]) }
             return job.cropShot ?? "none"
+        case "follow":                         // follow <shot id> [face #] [scale]: the frame follows a face of the frame at the playhead
+            guard words.count > 1, let s = job.shot(words[1]) else { return "follow <shot id> [face #] [scale]" }
+            let n = words.dropFirst(2).compactMap { Double($0) }
+            Task { @MainActor in
+                let url = Project.resolve(s.src, relativeTo: job.projectURL)
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                generator.appliesPreferredTrackTransform = true
+                generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+                let at = s.inPoint + max(0, min(s.duration, job.currentTime - s.start)) * s.speed
+                guard let still = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image,
+                      let canvas = job.project?.canvas else { job.appendLog("follow: no picture"); return }
+                let image = CropOverlay.turned(still, s.rotation, aspect: Double(canvas.width) / Double(canvas.height)) ?? still
+                let faces = FaceTrack.faces(in: image)
+                guard faces.indices.contains(Int(n.first ?? 0)) else { job.appendLog("follow: \(faces.count) face(s)"); return }
+                let f = s.framing(at: job.currentTime)
+                let count = await job.followFace(s.id, face: faces[Int(n.first ?? 0)], scale: n.count > 1 ? n[1] : f.scale, panX: s.flip ? -f.panX : f.panX, panY: f.panY,
+                                                 rotation: s.rotation, image: CGSize(width: image.width, height: image.height))
+                job.appendLog("follow: \(faces.count) face(s), keys \(count.map(String.init) ?? "none"): "
+                    + (job.shot(s.id)?.keys ?? []).map { String(format: "%.2f:%.2f,%.2f", $0.t, $0.panX, $0.panY) }.joined(separator: " "))
+            }
+            return "following"
         case "cropkey":                        // cropkey <shot id> key <scale> <panX> <panY> | move <index> <time> | delete <index>: crop keys
             guard words.count > 2, let s = job.shot(words[1]) else { return "cropkey <shot id> key|move|delete …" }
             let n = words.dropFirst(3).compactMap { Double($0) }

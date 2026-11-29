@@ -51,6 +51,28 @@ extension Job {
         updateShot(id, undoable: undoable) { $0.keys[index].t = t }
     }
 
+    /// The frame follows a face through the whole shot (`FaceTrack`): `face` as it is at the playhead, in the turned
+    /// picture (0…1, top left); the box keeps its size and the face its place in it (`scale`, `panX` / `panY` as the
+    /// box sits in the picture). The keys it had are replaced; one undo step. Returns how many keys it took, nil
+    /// when the face could not be followed.
+    @discardableResult
+    func followFace(_ id: String, face: CGRect, scale: Double, panX: Double, panY: Double, rotation: Double, image: CGSize,
+                    progress: (@Sendable (Double) -> Void)? = nil) async -> Int? {
+        guard let s = shot(id), let canvas = project?.canvas else { return nil }
+        let url = Project.resolve(s.src, relativeTo: projectURL)
+        guard !Project.stillTypes.contains(url.pathExtension.lowercased()) else { return nil }
+        let at = s.inPoint + max(0, min(s.duration, currentTime - s.start)) * s.speed
+        let size = CGSize(width: canvas.width, height: canvas.height)
+        guard let samples = await FaceTrack.follow(url: url, seed: face, seedTime: at, from: s.inPoint, to: s.inPoint + s.footage,
+                                                   rotation: rotation, aspect: size.width / size.height, progress: progress),
+              samples.count > 1 else { return nil }
+        var keys = FaceTrack.keys(samples, seedTime: at, scale: scale, panX: panX, panY: panY, image: image, canvas: size)
+        guard !keys.isEmpty, shot(id) != nil else { return nil }
+        if s.flip { for i in keys.indices { keys[i].panX = -keys[i].panX } }
+        updateShot(id) { $0.keys = keys; $0.rotation = rotation }
+        return keys.count
+    }
+
     func deleteCropKey(_ id: String, _ index: Int) {
         guard shot(id)?.keys.indices.contains(index) == true else { return }
         updateShot(id) { $0.keys.remove(at: index) }
@@ -111,6 +133,12 @@ struct CropOverlay: View {
     @State private var pinchStart: Double?
     /// Where on the edit the frame shown was taken.
     @State private var shownAt = -1.0
+    /// The faces on the picture shown (0…1 of it, top left), the one picked, and a follow under way (0…1).
+    @State private var faces: [CGRect] = []
+    @State private var pickedFace: Int?
+    @State private var following: Double?
+    @State private var followTask: Task<Void, Never>?
+    @State private var followNote: String?
 
     private static let maxScale = 4.0
 
@@ -141,6 +169,24 @@ struct CropOverlay: View {
                         .gesture(DragGesture().onChanged { v in move(by: CGSize(width: v.translation.width / d, height: v.translation.height / d), in: size) }
                             .onEnded { _ in dragStart = nil; autoKey() })
                         .pointerStyle(.grabIdle)
+                    // the faces found: a click on a face's tag picks the one the frame will follow
+                    ForEach(Array(faces.enumerated()), id: \.offset) { k, face in
+                        let f = CGRect(x: shown.minX + face.minX * shown.width, y: shown.minY + face.minY * shown.height,
+                                       width: face.width * shown.width, height: face.height * shown.height)
+                        let on = pickedFace == k
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(on ? Self.faceColour : Color.white.opacity(0.7), style: StrokeStyle(lineWidth: on ? 2.5 : 1.5, dash: on ? [] : [5, 4]))
+                            .frame(width: f.width, height: f.height).position(x: f.midX, y: f.midY)
+                            .allowsHitTesting(false)
+                        Button { pickedFace = k; followNote = nil } label: {
+                            Label(job.t("Лицо", "Face", "Visage") + (faces.count > 1 ? " \(k + 1)" : ""), systemImage: on ? "checkmark.circle.fill" : "face.smiling")
+                                .font(.system(size: 11.5, weight: .bold)).foregroundStyle(on ? Color.black : Color.white)
+                                .padding(.horizontal, 8).frame(height: 22)
+                                .background(Capsule().fill(on ? Self.faceColour : Color.black.opacity(0.7)))
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: f.midX, y: max(shown.minY + 13, f.minY - 15))
+                    }
                     ForEach(0..<4, id: \.self) { corner in
                         let at = CGPoint(x: corner % 2 == 0 ? r.minX : r.maxX, y: corner < 2 ? r.minY : r.maxY)
                         Circle().fill(Color.white).overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1.5))
@@ -165,7 +211,7 @@ struct CropOverlay: View {
                     }
                     .padding(10)
                     Spacer()
-                    VStack(spacing: 8) { keyBar; turnBar; zoomBar }.padding(.bottom, 84)       // over the player's bar
+                    VStack(spacing: 8) { faceBar; keyBar; turnBar; zoomBar }.padding(.bottom, 84)       // over the player's bar
                 }
             }
             .contentShape(Rectangle())
@@ -204,6 +250,82 @@ struct CropOverlay: View {
             .padding(.horizontal, 14).frame(height: 40)
             .glassBar(20)
             .padding(.horizontal, 12)
+        }
+    }
+
+    private static let faceColour = Color(red: 0.42, green: 0.86, blue: 0.95)
+
+    /// Following a face: the frame keeps its size and moves with the face picked through the whole shot.
+    @ViewBuilder private var faceBar: some View {
+        if let image, !isStill {
+            let size = CGSize(width: image.width, height: image.height)
+            let room = box.map { size.width - $0.width > size.width * 0.02 || size.height - $0.height > size.height * 0.02 } ?? false
+            HStack(spacing: 10) {
+                if let following {
+                    ProgressView(value: following).tint(Self.faceColour).frame(maxWidth: .infinity)
+                    Text("\(Int((following * 100).rounded())) %").font(.system(size: 12.5, weight: .bold).monospacedDigit()).foregroundStyle(Theme.text)
+                        .frame(width: 44, alignment: .trailing)
+                    Button { followTask?.cancel() } label: { Text(job.t("Стоп", "Stop", "Arrêter")).font(.system(size: 12.5, weight: .semibold)) }
+                        .buttonStyle(.plain).foregroundStyle(Theme.text)
+                } else {
+                    Button { follow() } label: {
+                        Label(job.t("Следить за лицом", "Follow the face", "Suivre le visage"), systemImage: "face.dashed").font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(faces.isEmpty || !room ? Theme.muted : Self.faceColour)
+                    .disabled(faces.isEmpty || !room)
+                    .help(job.t("Рамка остаётся того же размера и идёт за выбранным лицом через весь шот: лицо держится там же, где стоит в рамке сейчас",
+                                "The box keeps its size and moves with the face picked through the whole shot: the face stays where it is in the box now",
+                                "Le cadre garde sa taille et suit le visage choisi sur tout le plan : le visage reste là où il est dans le cadre"))
+                    Spacer(minLength: 8)
+                    Text(followNote ?? (faces.isEmpty ? job.t("лиц в этом кадре нет", "no face in this frame", "aucun visage sur cette image")
+                                        : !room ? job.t("сначала увеличьте кадр — рамке некуда двигаться", "zoom in first — the box has no room to move", "zoomez d’abord — le cadre n’a pas de place")
+                                        : pickedFace == nil ? job.t("выберите лицо на картинке", "pick a face on the picture", "choisissez un visage sur l’image")
+                                        : faces.count > 1 ? job.t("лицо \((pickedFace ?? 0) + 1) из \(faces.count)", "face \((pickedFace ?? 0) + 1) of \(faces.count)", "visage \((pickedFace ?? 0) + 1) sur \(faces.count)") : ""))
+                        .font(.system(size: 12.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 14).frame(height: 40)
+            .glassBar(20)
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private var isStill: Bool {
+        Project.stillTypes.contains(Project.resolve(shot.src, relativeTo: job.projectURL).pathExtension.lowercased())
+    }
+
+    /// The faces on the picture shown; the one picked stays picked when the picture changes (the nearest to where it was).
+    private func findFaces(_ picture: CGImage) async {
+        let found = await Task.detached(priority: .userInitiated) { FaceTrack.faces(in: picture) }.value
+        guard picture === image else { return }                         // the picture moved on meanwhile
+        let was = pickedFace.flatMap { faces.indices.contains($0) ? faces[$0] : nil }
+        faces = found
+        if let was {
+            pickedFace = found.indices.min { hypot(found[$0].midX - was.midX, found[$0].midY - was.midY) < hypot(found[$1].midX - was.midX, found[$1].midY - was.midY) }
+        } else { pickedFace = found.count == 1 ? 0 : nil }
+    }
+
+    /// Follows the picked face through the shot; the box stays as it is here.
+    private func follow() {
+        guard let image, let box, following == nil else { return }
+        guard let k = pickedFace ?? (faces.count == 1 ? 0 : nil), faces.indices.contains(k) else {
+            followNote = job.t("выберите лицо на картинке", "pick a face on the picture", "choisissez un visage sur l’image"); return
+        }
+        let iw = Double(image.width), ih = Double(image.height)
+        let ox = iw - box.width, oy = ih - box.height
+        let px = ox > 0.5 ? box.minX / ox * 2 - 1 : 0, py = oy > 0.5 ? box.minY / oy * 2 - 1 : 0
+        let scale = zoom(CGSize(width: iw, height: ih)), face = faces[k], id = shot.id, turn = rotation
+        following = 0; followNote = nil
+        followTask = Task {
+            let count = await job.followFace(id, face: face, scale: scale, panX: px, panY: py, rotation: turn, image: CGSize(width: iw, height: ih)) { p in
+                Task { @MainActor in if following != nil { following = p } }
+            }
+            following = nil
+            if let count {
+                followNote = job.t("готово: " + ruPlural(count, "ключ", "ключа", "ключей"), count == 1 ? "done: 1 key" : "done: \(count) keys", count == 1 ? "fait : 1 clé" : "fait : \(count) clés")
+            } else {
+                followNote = Task.isCancelled ? job.t("остановлено", "stopped", "arrêté") : job.t("лицо не удалось проследить", "the face could not be followed", "le visage n’a pas pu être suivi")
+            }
         }
     }
 
@@ -274,6 +396,7 @@ struct CropOverlay: View {
         guard let turned = Self.turned(source, d, aspect: canvas.width / canvas.height) else { return }
         image = turned
         box = Self.box(scale: z, panX: px, panY: py, image: turned, canvas: canvas)
+        Task { await findFaces(turned) }
     }
 
     private static let ci = CIContext(options: [.workingColorSpace: NSNull()])
@@ -318,7 +441,9 @@ struct CropOverlay: View {
         shownAt = time
         if keepBox, box != nil, still.width == source?.width, still.height == source?.height {
             source = still
-            image = Self.turned(still, rotation, aspect: canvas.width / canvas.height) ?? still
+            let now = Self.turned(still, rotation, aspect: canvas.width / canvas.height) ?? still
+            image = now
+            await findFaces(now)
             return
         }
         source = still
@@ -327,6 +452,7 @@ struct CropOverlay: View {
         image = turned
         let f = shot.framing(at: time)                                              // with keys: the frame as it is here
         box = Self.box(scale: f.scale, panX: shot.flip ? -f.panX : f.panX, panY: f.panY, image: turned, canvas: canvas)
+        await findFaces(turned)
     }
 
     /// The part of the footage a shot shows — the renderer's `fill` with its scale and pan, read back.
