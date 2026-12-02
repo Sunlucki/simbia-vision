@@ -121,13 +121,18 @@ struct FilterPresetStrip: View {
     @State private var name = ""
     @State private var renaming: String?
 
+    /// The built-in overall filter (`ColourLook.film`): always in the strip, not renamed or deleted.
+    private static let film = "builtin-film"
+
     private struct Cell: Identifiable { let id: String; let name: String; let detail: String; let current: Bool }
 
     var body: some View {
         let look = job.project?.look
         let cells: [Cell] = grade.map { g in
             store.filters.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.grade, job), current: FilterPresets.kept(g) == FilterPresets.kept($0.grade)) }
-        } ?? store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: look == $0.look) }
+        } ?? [Cell(id: Self.film, name: job.t("Плёнка · как Seedance", "Film · like Seedance", "Pellicule · façon Seedance"),
+                   detail: job.t("мягкость · контр −7 · зерно", "soft · con −7 · grain", "doux · con −7 · grain"), current: look == ColourLook.film)]
+            + store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: look == $0.look) }
         VStack(alignment: .leading, spacing: 8) {
             FieldLabel(forLook ? job.t("Мои общие фильтры", "My overall filters", "Mes filtres généraux")
                                    : job.t("Мои фильтры для шотов", "My shot filters", "Mes filtres de plan"))
@@ -192,11 +197,13 @@ struct FilterPresetStrip: View {
         .help(cell.name + "\n" + job.t("Клик — применить · правый клик — переименовать, перезаписать, удалить",
                                        "Click to apply · right click: rename, overwrite, delete", "Clic : appliquer · clic droit : renommer, remplacer, supprimer"))
         .contextMenu {
+            if cell.id != Self.film {
             Button(job.t("Переименовать…", "Rename…", "Renommer…")) { name = cell.name; renaming = cell.id }
             Button(job.t("Перезаписать текущими настройками", "Overwrite with the current settings", "Remplacer par les réglages actuels")) { overwrite(cell.id) }
                 .disabled(forLook && job.project?.look == nil)
             Divider()
             Button(job.t("Удалить пресет", "Delete preset", "Supprimer le préréglage"), role: .destructive) { store.delete(cell.id) }
+            }
         }
         .popover(isPresented: Binding(get: { renaming == cell.id }, set: { if !$0 { renaming = nil } }), arrowEdge: .bottom) {
             nameForm(title: job.t("Новое название", "New name", "Nouveau nom")) { store.rename(cell.id, to: $0); renaming = nil }
@@ -238,7 +245,9 @@ struct FilterPresetStrip: View {
 
     private func apply(_ id: String) {
         switch target {
-        case .look: if let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset) }
+        case .look:
+            if id == Self.film { job.applyLookPreset(FilterPresets.Look(id: id, name: "", look: .film)) }
+            else if let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset) }
         case .filter(let clip): if let preset = store.filters.first(where: { $0.id == id }) { job.applyFilterPreset(preset, to: clip.id) }
         case .shot(let shot): if let preset = store.filters.first(where: { $0.id == id }) { job.applyShotPreset(preset, to: shot.id) }
         }

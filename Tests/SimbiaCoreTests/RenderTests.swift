@@ -299,6 +299,16 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(file?.items.map(\.id), ["c1"])
     }
 
+    func testLookByName() throws {
+        let project = try JSONDecoder().decode(Project.self, from: Data(#"{"look": "film"}"#.utf8))
+        XCTAssertEqual(project.look, .film)
+        XCTAssertEqual(project.look?.soften, 1.1)
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(back.look, .film)
+        XCTAssertThrowsError(try JSONDecoder().decode(Project.self, from: Data(#"{"look": "noir"}"#.utf8)))
+        XCTAssertEqual(try JSONDecoder().decode(ColourLook.self, from: Data(#"{"grain": 0.5}"#.utf8)).soften, 0)
+    }
+
     func testAdOfAProjectNamedWithARange() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "simbia-ad-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

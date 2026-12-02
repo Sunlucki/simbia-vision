@@ -95,7 +95,8 @@ public struct ColourLook: Codable, Equatable, Sendable {
     public var on = true
     /// −1…1: darker…brighter (±41 %, as a shot's own brightness), before the curve.
     public var brightness = 0.0
-    /// 0…1: how strong the S-curve is.
+    /// 0…1: how strong the S-curve is. Below 0 the picture is flattened evenly around mid grey instead (−1 = contrast
+    /// ×0.65), as footage that came out too hard needs.
     public var contrast = 0.3
     /// Multiplier, 1 = unchanged.
     public var saturation = 0.92
@@ -118,10 +119,31 @@ public struct ColourLook: Codable, Equatable, Sendable {
     /// The blur goes across the cuts: a shot that ends moving fast carries its smear into the next one (fading over
     /// ~6 frames), and a shot that starts with a whip builds it up over the last 3 frames before it.
     public var cutBlur = true
+    /// Softness: a light blur over the picture, its radius (σ) in px of a 1080-wide frame. It takes the digital
+    /// sharpness off generated footage; 0 = none. Captions and titles lie over it, sharp.
+    public var soften = 0.0
 
     public init() {}
 
+    /// «Плёнка · как Seedance»: generated footage (MAGI-2) made to sit like film — a light blur over the digital
+    /// sharpness, contrast −7 %, saturation −4 %, mid tones a touch lighter, fine grain; nothing else of the look. In a
+    /// project's JSON `"look": "film"` stands for it.
+    public static let film: ColourLook = {
+        var l = ColourLook()
+        l.brightness = 0.035; l.contrast = -0.2; l.saturation = 1.11       // (the curve flattens colour with the light: 1.11 lands on −4 %)
+        l.warmth = 0; l.tint = 0; l.split = 0; l.fade = 0; l.vignette = 0; l.chromatic = 0
+        l.grain = 0.13; l.motionBlur = 0; l.cutBlur = false; l.soften = 1.1
+        return l
+    }()
+
     public init(from decoder: Decoder) throws {
+        // a preset by its name
+        if let name = try? decoder.singleValueContainer().decode(String.self) {
+            guard name == "film" else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "look \"\(name)\": the only preset by name is \"film\""))
+            }
+            self = .film; return
+        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ColourLook()
         on = try c.value(.on, d.on)
@@ -137,6 +159,7 @@ public struct ColourLook: Codable, Equatable, Sendable {
         motionBlur = try c.value(.motionBlur, d.motionBlur)
         chromatic = try c.value(.chromatic, d.chromatic)
         cutBlur = try c.value(.cutBlur, d.cutBlur)
+        soften = try c.value(.soften, d.soften)
     }
 
     static let cubeSize = 33
@@ -151,6 +174,7 @@ public struct ColourLook: Codable, Equatable, Sendable {
         let floor = fade * 0.09
         func curve(_ x: Double) -> Double {
             let x = min(1, max(0, x))
+            if contrast < 0 { return 0.5 + (x - 0.5) * (1 + contrast * 0.35) } // flattened evenly around mid grey
             return (1 - s) * x + s * x * x * (3 - 2 * x)                     // blend toward smoothstep: an S around 0.5
         }
         var k = 0
@@ -176,7 +200,12 @@ public struct ColourLook: Codable, Equatable, Sendable {
     }
 
     func applied(to image: CIImage, size: CGSize, frame: Int, cube: Data) -> CIImage {
-        var out = Self.aberrated(image, size: size, amount: chromatic)
+        var out = image
+        if soften > 0.01 {
+            out = out.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: soften * 0.9 * Double(min(size.width, size.height)) / 1080])   // ×0.9: Core Image's radius reads a touch wider than σ
+                .cropped(to: CGRect(origin: .zero, size: size))
+        }
+        out = Self.aberrated(out, size: size, amount: chromatic)
             .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": Self.cubeSize, "inputCubeData": cube])
         if vignette > 0.001 {
             out = out.applyingFilter("CIVignetteEffect", parameters: [

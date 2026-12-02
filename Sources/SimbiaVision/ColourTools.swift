@@ -276,7 +276,7 @@ private struct LookSettings: View {
                         Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     }
                     GridRow {
-                        ColourSlider(job: job, label: job.t("Контраст · кривая", "Contrast · curve", "Contraste · courbe"), value: l.contrast, range: 0...1, neutral: 0,
+                        ColourSlider(job: job, label: job.t("Контраст · кривая", "Contrast · curve", "Contraste · courbe"), value: l.contrast, range: -1...1, neutral: 0,
                                      text: percent(l.contrast)) { v in job.updateLook(undoable: false) { $0.contrast = v } }
                         ColourSlider(job: job, label: job.t("Насыщенность", "Saturation"), value: l.saturation, range: 0.5...1.5, neutral: 1,
                                      text: percent(l.saturation)) { v in job.updateLook(undoable: false) { $0.saturation = v } }
@@ -305,7 +305,11 @@ private struct LookSettings: View {
                             .help(job.t("Как у настоящего объектива: красный чуть шире, синий чуть уже — тонкие цветные каймы на контрастных краях, к краям и углам кадра сильнее, в центре их нет",
                                         "As a real lens has it: red a touch wider, blue a touch narrower — thin colour fringes on contrasty edges, stronger toward the frame's edges and corners, none in the middle",
                                         "Comme un vrai objectif : le rouge un peu plus large, le bleu un peu plus étroit — de fines franges colorées sur les bords contrastés, plus fortes vers les bords et les coins, aucune au centre"))
-                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        ColourSlider(job: job, label: job.t("Мягкость", "Softness", "Douceur"), value: l.soften, range: 0...3, neutral: 0,
+                                     text: String(format: "%.1f", l.soften)) { v in job.updateLook(undoable: false) { $0.soften = v } }
+                            .help(job.t("Лёгкое размытие всей картинки: снимает цифровую резкость сгенерированных клипов. Субтитры и заголовки остаются чёткими",
+                                        "A light blur over the whole picture: takes the digital sharpness off generated clips. Captions and titles stay sharp",
+                                        "Un léger flou sur toute l’image : enlève la netteté numérique des clips générés. Sous-titres et titres restent nets"))
                     }
                     GridRow {
                         ColourSlider(job: job, label: job.t("Размытие движения · затвор", "Motion blur · shutter", "Flou de mouvement · obturateur"), value: l.motionBlur, range: 0...1,
