@@ -1152,6 +1152,16 @@ extension Job {
 
     // MARK: Sound
 
+    /// Where the hook ends (s; nil or the very start = the video has no hook) — the strip under the shots.
+    func setHookEnd(_ time: Double?) {
+        guard var p = project else { return }
+        let value = time.flatMap { $0 > 0.05 ? (min($0, max(p.duration, 0.05)) * 1000).rounded() / 1000 : nil }
+        guard p.hookEnd != value else { return }
+        pushHistory()
+        p.hookEnd = value
+        project = p
+    }
+
     func updateAudio(_ id: String, undoable: Bool = true, _ change: (inout AudioClip) -> Void) {
         guard var p = project, let i = p.audio.firstIndex(where: { $0.id == id }) else { return }
         if undoable { pushHistory() }

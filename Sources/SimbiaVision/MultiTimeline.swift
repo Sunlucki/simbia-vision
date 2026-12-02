@@ -17,13 +17,13 @@ struct MultiTimeline: View {
     /// has the room (set by the workspace before it lays the timeline out).
     nonisolated(unsafe) static var stretch: CGFloat = 1
     /// The timeline's usual height, and how much of it is clip tracks (what `stretch` grows).
-    static let usualHeight: CGFloat = 508
+    static let usualHeight: CGFloat = 526
     static let clipTracks: CGFloat = 318
-    static var heights: (ruler: CGFloat, bars: CGFloat, look: CGFloat, filters: CGFloat, layers: CGFloat, keys: CGFloat, shots: CGFloat, pivot: CGFloat,
+    static var heights: (ruler: CGFloat, bars: CGFloat, look: CGFloat, filters: CGFloat, layers: CGFloat, keys: CGFloat, shots: CGFloat, parts: CGFloat, pivot: CGFloat,
                          titles: CGFloat, graphics: CGFloat, captions: CGFloat, voice: CGFloat, music: CGFloat) {
         let k = stretch
         let lane = 27 * k                                    // every thin track the same: overall, filters, overlay, keys, titles, graphics
-        return (20, 20, lane, lane, lane, lane, 50 * k, 12, lane, lane, 46 * k, 30 * k, 30 * k)
+        return (20, 20, lane, lane, lane, lane, 50 * k, 12, 12, lane, lane, 46 * k, 30 * k, 30 * k)
     }
 
     var body: some View {
@@ -71,8 +71,8 @@ struct MultiTimeline: View {
     /// Every track and the gaps between them at the usual height (the drawer takes what is left).
     static var tracksHeight: CGFloat {
         let h = heights
-        return h.ruler + h.bars + h.titles + h.graphics + h.look + h.filters + h.layers + h.keys + h.shots + h.pivot + h.voice + h.captions + h.music
-            + 12 * 6
+        return h.ruler + h.bars + h.titles + h.graphics + h.look + h.filters + h.layers + h.keys + h.shots + h.parts + h.pivot + h.voice + h.captions + h.music
+            + 13 * 6
     }
 
     /// Some tracks with their names, the playhead over them, fading out at an edge past which the edit goes on.
@@ -161,7 +161,11 @@ struct MultiTimeline: View {
                     guard let shot = job.shots.first(where: { a >= $0.start && a < $0.end }) else { return }
                     job.seek(min(shot.end - 0.05, a + 0.05)); job.beginCrop(shot.id)
                 })
-        case .shots: ShotTrack(job: job, scale: scale).frame(height: Self.heights.shots)
+        case .shots:
+            VStack(alignment: .leading, spacing: gap) {
+                ShotTrack(job: job, scale: scale).frame(height: Self.heights.shots)
+                PartsStrip(job: job, scale: scale)
+            }
         case .voice:
             VStack(alignment: .leading, spacing: gap) {
                 PivotTrack(job: job, scale: scale)
@@ -257,7 +261,11 @@ struct MultiTimeline: View {
             name(lane, job.t("Ключи", "Keys", "Clés"), "diamond").frame(height: Self.heights.keys)
                 .help(job.t("Ключи кадрирования: «◆ Ключ» в окне «Кадрировать» ставит рамку в точке плейхеда, между ключами кадр плавно наезжает и движется",
                             "Crop keys: «◆ Key» in the crop window keeps the box at the playhead; between keys the frame glides", "Clés de recadrage : « ◆ Clé » dans la fenêtre de recadrage fixe le cadre à la tête de lecture ; entre les clés, l’image glisse"))
-        case .shots: name(lane, job.t("Шоты", "Shots", "Plans"), "film").frame(height: Self.heights.shots)
+        case .shots:
+            VStack(alignment: .leading, spacing: gap) {
+                name(lane, job.t("Шоты", "Shots", "Plans"), "film").frame(height: Self.heights.shots)
+                Color.clear.frame(height: Self.heights.parts)
+            }
         case .voice:
             VStack(alignment: .leading, spacing: gap) {
                 Color.clear.frame(height: Self.heights.pivot)
@@ -567,6 +575,100 @@ private struct ShotTrack: View {
             }
         }
         .clipShape(LaneClip(radius: 10, open: job.laneDrag == .shots))
+    }
+}
+
+/// Under the shots, the whole length of the edit: the video's parts as one thin strip — the hook, then the body.
+/// The mark between them is dragged (it sticks to the cuts); pulled out of the left edge it makes a hook, pushed
+/// back into it the video has none. A double click ends the hook at the cut nearest to it.
+private struct PartsStrip: View {
+    @ObservedObject var job: Job
+    let scale: TimeScale
+    /// The hook's end while the mark is dragged.
+    @State private var dragged: Double?
+    @State private var over = false
+    private static let hook = Color(red: 1, green: 0.74, blue: 0.3)
+    private static let grab: CGFloat = 16
+
+    var body: some View {
+        let height = MultiTimeline.heights.parts
+        let total = max(job.project?.duration ?? job.duration, 0.01)
+        let end = min(total, max(0, dragged ?? job.project?.hookEnd ?? 0))
+        ZStack(alignment: .topLeading) {
+            Color.clear.contentShape(Rectangle())
+                .gesture(SpatialTapGesture(count: 2).onEnded { job.setHookEnd(snapped(scale.time(at: Double($0.location.x)), total, always: true)) })
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { job.seek(scale.time(at: Double($0.location.x))) })
+            if end > 0.001, scale.visible(0, end) {
+                part(job.t("Хук", "Hook", "Accroche"), 0, end, fill: Self.hook.opacity(0.9), ink: .black.opacity(0.8))
+            }
+            if total - end > 0.001, scale.visible(end, total) {
+                part(job.t("Тело", "Body", "Corps"), end, total, fill: Color.white.opacity(0.16), ink: Theme.text.opacity(0.75))
+            }
+            if job.project != nil, scale.visible(end, end) {
+                let lit = over || dragged != nil
+                Capsule().fill(end > 0.001 || lit ? Color.white : Self.hook)
+                    .frame(width: lit ? 5 : 3, height: height + (lit ? 6 : 2))
+                    .frame(width: Self.grab, height: height + 6)
+                    .contentShape(Rectangle())
+                    .onHover { over = $0 }
+                    .pointerStyle(.frameResize(position: .trailing))
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("parts"))
+                        .onChanged { dragged = snapped(scale.time(at: Double($0.location.x)), total) }
+                        .onEnded { _ in
+                            if let dragged { job.setHookEnd(dragged) }
+                            dragged = nil
+                        })
+                    .offset(x: scale.x(end) - Self.grab / 2, y: -3)
+                    .help(end > 0.001
+                          ? job.t("Конец хука: потяните — прилипает к склейкам. До левого края — хука нет", "The hook's end: drag it, it sticks to the cuts. To the left edge — no hook", "Fin de l’accroche : faites glisser, elle s’aimante aux coupes. Jusqu’au bord gauche — pas d’accroche")
+                          : job.t("Хука нет. Потяните вправо до конца хука или дважды щёлкните по полоске у нужной склейки", "No hook. Drag right to where the hook ends, or double-click the strip at that cut", "Pas d’accroche. Faites glisser vers la droite jusqu’à sa fin, ou double-cliquez sur la bande à cette coupe"))
+            }
+        }
+        .frame(height: height)
+        .coordinateSpace(name: "parts")
+        .contextMenu {
+            if job.project != nil {
+                Button(job.t("Хук кончается у плейхеда", "The hook ends at the playhead", "L’accroche finit à la tête de lecture")) { job.setHookEnd(snapped(job.currentTime, total)) }
+                if let first = job.shots.first {
+                    Button(job.t("Хук — первый шот", "The hook is the first shot", "L’accroche est le premier plan")) { job.setHookEnd(first.end) }
+                }
+                if job.project?.hookEnd != nil {
+                    Divider()
+                    Button(job.t("Убрать хук", "No hook", "Sans accroche")) { job.setHookEnd(nil) }
+                }
+            }
+        }
+    }
+
+    /// One part: its bar from `a` to `b`, its name and length at its visible left end while there is room for them.
+    private func part(_ title: String, _ a: Double, _ b: Double, fill: Color, ink: Color) -> some View {
+        let x0 = scale.x(a), x1 = scale.x(b)
+        let width = max(2, x1 - x0 - 2)
+        let seconds = String(format: "%.1f", b - a).replacingOccurrences(of: ".", with: job.t(",", ".", ","))
+        let room = min(x1, scale.width) - max(x0, 0)
+        return Capsule().fill(fill)
+            .frame(width: width, height: MultiTimeline.heights.parts)
+            .overlay(alignment: .leading) {
+                if room > 74 {
+                    Text("\(title.uppercased()) · \(seconds) \(job.t("с", "s", "s"))")
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit()).kerning(0.4)
+                        .foregroundStyle(ink).lineLimit(1).fixedSize()
+                        .padding(.leading, 7 + max(0, -x0))
+                } else if room > 30 {
+                    Text(title.uppercased()).font(.system(size: 8.5, weight: .bold)).kerning(0.4)
+                        .foregroundStyle(ink).lineLimit(1).fixedSize().padding(.leading, 7 + max(0, -x0))
+                }
+            }
+            .offset(x: x0 + 1)
+            .allowsHitTesting(false)
+    }
+
+    /// A moment on the nearest cut when it is within a few points of one (`always`: however far), kept inside the edit.
+    private func snapped(_ time: Double, _ total: Double, always: Bool = false) -> Double {
+        let t = min(total, max(0, time))
+        let cuts = job.shots.map(\.end) + [0]
+        guard let near = cuts.min(by: { abs($0 - t) < abs($1 - t) }), always || abs(near - t) < scale.secondsPerPoint * 9 else { return t }
+        return near
     }
 }
 

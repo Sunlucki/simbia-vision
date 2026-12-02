@@ -52,6 +52,9 @@ public struct Project: Codable, Equatable, Sendable {
     /// What the video is for, in a few plain lines — written by Claude from the card, shown full screen by a click on
     /// the project's name.
     public var brief: ProjectBrief?
+    /// Where the hook ends and the body of the video begins, s on the edit's clock (the strip under the shots shows
+    /// the two parts). nil = the video has no hook.
+    public var hookEnd: Double?
 
     public init() {}
 
@@ -82,6 +85,7 @@ public struct Project: Codable, Equatable, Sendable {
         status = try c.decodeIfPresent(String.self, forKey: .status)
         tasks = try c.decodeIfPresent([ProjectTask].self, forKey: .tasks)
         brief = try c.decodeIfPresent(ProjectBrief.self, forKey: .brief)
+        hookEnd = try c.decodeIfPresent(Double.self, forKey: .hookEnd)
         Self.fillIDs(&shots, "s")
         Self.fillIDs(&layers, "v")
         Self.fillIDs(&audio, "a")
