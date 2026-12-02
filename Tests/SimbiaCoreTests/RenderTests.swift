@@ -287,6 +287,18 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(edge.last!.panX, 1, accuracy: 0.0001)
     }
 
+    func testScriptSummaryIsKeptBesideItsScenes() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "simbia-summary-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scene = Pipeline.Item(id: "c1", scene: "C1", label: "C1 · 13 с", takes: [])
+        try Pipeline.post(stage: .script, name: nil, items: [scene], root: root, ad: "VD 9")
+        try Pipeline.post(stage: .script, name: nil, summary: "Она едет. Её догоняют.", items: [], root: root, ad: "VD 9")
+        try Pipeline.post(stage: .script, name: "v2", items: [], root: root, ad: "VD 9")
+        let file = Pipeline.load(root: root, ad: "vd9").stages[.script]
+        XCTAssertEqual(file?.summary, "Она едет. Её догоняют.")
+        XCTAssertEqual(file?.items.map(\.id), ["c1"])
+    }
+
     func testAdOfAProjectNamedWithARange() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "simbia-ad-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -273,6 +273,8 @@ struct PipelineGrid: View {
                         .font(.system(size: 12.5)).foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if stage == .script {
+                ScriptFeed(job: job, items: items, summary: job.board?.stages[stage]?.summary)
             } else {
                 // every stage is looked at take by take: its items (scenes, people, clips…) are the row to switch between, in
                 // the order of the story, and the picked one's takes fill the grid, all at once
@@ -592,6 +594,198 @@ struct PipelineGrid: View {
         }
         .buttonStyle(BouncyButtonStyle())
         .contextMenu { marks(item, take: take.id) }
+    }
+}
+
+// MARK: - The script as one feed
+
+/// The «Сценарий» tab: text first. On top the story in a few sentences with the original reference beside it; under it
+/// the scenes one after another, top to bottom, down a timeline on the left (the scene, when it starts) — what happens
+/// and what is said in large type, the scene's pictures and videos small at the right. A click on a scene or a picture
+/// puts it in the preview, where it is marked.
+struct ScriptFeed: View {
+    @ObservedObject var job: Job
+    let items: [Pipeline.Item]
+    let summary: String?
+
+    private static let waiting = Color(red: 1, green: 0.74, blue: 0.25)
+
+    /// The original the script is written from: it sits with the summary, not among the scenes.
+    private var reference: Pipeline.Item? {
+        items.first { $0.id.lowercased().hasPrefix("ref") || $0.label.lowercased().contains("референс") || $0.label.lowercased().contains("reference") }
+    }
+
+    var body: some View {
+        let reference = reference
+        let scenes = items.filter { $0.id != reference?.id }
+        let lengths = scenes.map { Self.seconds($0.label) }
+        let timed = !lengths.isEmpty && lengths.allSatisfy { $0 != nil }
+        let starts = lengths.reduce(into: [0.0]) { $0.append(($0.last ?? 0) + ($1 ?? 0)) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                story(reference, scenes: scenes.count, length: timed ? starts.last : nil)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(scenes.enumerated()), id: \.element.id) { k, item in
+                        row(item, number: k + 1, start: timed ? starts[k] : nil, last: k == scenes.count - 1)
+                    }
+                }
+            }
+            .padding(.bottom, 12)
+        }
+    }
+
+    // MARK: The story
+
+    private func story(_ reference: Pipeline.Item?, scenes: Int, length: Double?) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(job.t("История", "The story", "L’histoire").uppercased()).font(.system(size: 11, weight: .bold)).kerning(0.8).foregroundStyle(Theme.muted)
+                    Text([job.t("сцен: \(scenes)", "\(scenes) scenes", "\(scenes) scènes"), length.map { "≈ " + Self.clock($0) }].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.faint)
+                }
+                if let summary, !summary.isEmpty {
+                    Text(summary).font(.system(size: 16.5, weight: .medium)).lineSpacing(5).foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                } else {
+                    Text(job.t("Саммари пока нет — сессия добавит 3–5 предложений про историю.", "No summary yet — a session will add 3–5 sentences about the story.", "Pas encore de résumé — une session ajoutera 3 à 5 phrases sur l’histoire."))
+                        .font(.system(size: 14)).foregroundStyle(Theme.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let reference {
+                let on = job.pipelineItem == reference.id
+                let take = reference.takes.first { $0.id == reference.pick } ?? reference.takes.first
+                Button { job.select(reference) } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        PipelineThumb(url: take.flatMap { job.board?.url($0) }, kind: reference.kind)
+                            .frame(width: 84, height: 112).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white).opacity(reference.kind == "video" ? 0.9 : 0)
+                                .shadow(color: .black.opacity(0.6), radius: 3))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(on ? Color.white : Theme.rowStroke, lineWidth: on ? 2 : 1))
+                        Text(job.t("Оригинал", "The original", "L’original")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text.opacity(0.85))
+                    }
+                }
+                .buttonStyle(BouncyButtonStyle())
+                .help(job.t("Оригинальный референс: клик — смотреть в превью", "The original reference: click to watch it in the preview", "La référence d’origine : cliquer pour la voir dans l’aperçu"))
+            }
+        }
+        .padding(16)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.rowStroke, lineWidth: 1))
+    }
+
+    // MARK: A scene
+
+    private func row(_ item: Pipeline.Item, number: Int, start: Double?, last: Bool) -> some View {
+        let on = job.pipelineItem == item.id
+        let verdict = job.board?.verdict(item)
+        return HStack(alignment: .top, spacing: 12) {
+            // the timeline: the scene and when it starts, a dot on the line that runs down the feed
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(item.scene ?? "\(number)").font(.system(size: 14, weight: .bold)).foregroundStyle(on ? Theme.text : Theme.text.opacity(0.85)).lineLimit(1)
+                if let start { Text(Self.clock(start)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Theme.muted) }
+            }
+            .frame(width: 58, alignment: .trailing).padding(.top, 9)
+            ZStack(alignment: .top) {
+                Rectangle().fill(Color.white.opacity(0.16)).frame(width: 2).frame(maxHeight: .infinity)
+                    .padding(.top, number == 1 ? 14 : 0).padding(.bottom, last ? 0 : -1)
+                    .opacity(last && number == 1 ? 0 : 1)
+                Circle().fill(verdict?.tint ?? Self.waiting).frame(width: on ? 13 : 10, height: on ? 13 : 10)
+                    .overlay(Circle().stroke(Color.black.opacity(0.75), lineWidth: 2))
+                    .padding(.top, on ? 10.5 : 12)
+                    .help(verdict == nil ? job.t("ждёт тебя", "waiting for you", "en attente") : "")
+            }
+            .frame(width: 14)
+            Button { job.select(item) } label: {
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        if let about = Self.plain(item.about, scene: item.scene), !about.isEmpty {
+                            Text(about).font(.system(size: 13.5)).foregroundStyle(Theme.text.opacity(0.72)).fixedSize(horizontal: false, vertical: true)
+                        }
+                        ForEach(Array(Self.lines(item.role).enumerated()), id: \.offset) { _, line in
+                            VStack(alignment: .leading, spacing: 1) {
+                                if let who = line.who {
+                                    Text(who).font(.system(size: 10.5, weight: .bold)).kerning(0.7).foregroundStyle(Theme.muted)
+                                }
+                                Text(line.text).font(.system(size: 18, weight: .semibold)).lineSpacing(3).foregroundStyle(Theme.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Text(Self.caption(item)).font(.system(size: 11)).foregroundStyle(Theme.faint).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    thumbs(item)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(Color.white.opacity(on ? 0.09 : 0.001), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(on ? 0.4 : 0), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button { job.markPipeline(.good, on: item) } label: { Label(job.t("Нравится", "Like", "J’aime"), systemImage: Pipeline.Verdict.good.icon) }
+                Button { job.markPipeline(.fix, on: item) } label: { Label(job.t("Редакция…", "Edit…", "À corriger…"), systemImage: Pipeline.Verdict.fix.icon) }
+                Button(role: .destructive) { job.markPipeline(.reject, on: item) } label: { Label(job.t("Удалить", "Reject", "Rejeter"), systemImage: Pipeline.Verdict.reject.icon) }
+            }
+            .padding(.bottom, last ? 0 : 10)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The scene's pictures and videos, small: the first few, the one in the preview outlined.
+    private func thumbs(_ item: Pipeline.Item) -> some View {
+        let shown = Array(item.takes.prefix(4))
+        return HStack(alignment: .top, spacing: 5) {
+            ForEach(shown) { take in
+                let on = job.pipelineItem == item.id && job.pipelineTake == take.id
+                PipelineThumb(url: job.board?.url(take), kind: item.kind)
+                    .frame(width: 42, height: 56).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(on ? Color.white : Theme.rowStroke, lineWidth: on ? 2 : 1))
+                    .onTapGesture { job.select(item, take: take.id) }
+                    .help(take.label ?? "")
+            }
+            if item.takes.count > shown.count {
+                Text("+\(item.takes.count - shown.count)").font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
+                    .frame(width: 26, height: 56)
+            }
+        }
+    }
+
+    // MARK: Reading the posted text
+
+    /// What is said in the scene, line by line: «WOMAN: …» is who says it and what; a line without a name is told plainly.
+    static func lines(_ role: String?) -> [(who: String?, text: String)] {
+        guard let role, !role.isEmpty else { return [] }
+        return role.components(separatedBy: " / ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map { part in
+            guard let colon = part.firstIndex(of: ":"), part.distance(from: part.startIndex, to: colon) <= 24 else { return (nil, part) }
+            let who = String(part[..<colon]), said = part[part.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !said.isEmpty, who == who.uppercased(), who.rangeOfCharacter(from: .letters) != nil else { return (nil, part) }
+            return (who, said.trimmingCharacters(in: CharacterSet(charactersIn: "«»\"“”")))
+        }
+    }
+
+    /// What happens in the scene without what the timeline already says: a leading «VD 765-768 · C1 · » is dropped.
+    static func plain(_ about: String?, scene: String?) -> String? {
+        guard var parts = about?.components(separatedBy: " · ") else { return nil }
+        while parts.count > 1, let first = parts.first, first.uppercased().hasPrefix("VD ") || first.caseInsensitiveCompare(scene ?? "") == .orderedSame { parts.removeFirst() }
+        let text = parts.joined(separator: " · ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// The scene's length as its label gives it ("C10 · 27 с · …", "12.5 s").
+    static func seconds(_ label: String) -> Double? {
+        guard let m = label.range(of: #"(?<![\w.,])\d+(?:[.,]\d+)?\s*(?:с|сек|s|sec)(?![\wа-яё])"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return Double(label[m].filter { $0.isNumber || $0 == "." || $0 == "," }.replacingOccurrences(of: ",", with: "."))
+    }
+
+    static func clock(_ t: Double) -> String { String(format: "%d:%02d", Int(t.rounded()) / 60, Int(t.rounded()) % 60) }
+
+    /// The small line under a scene: its label without the scene's own name, and how many pictures it has.
+    private static func caption(_ item: Pipeline.Item) -> String {
+        var parts = item.label.components(separatedBy: " · ")
+        if let scene = item.scene, parts.first?.caseInsensitiveCompare(scene) == .orderedSame { parts.removeFirst() }
+        return parts.joined(separator: " · ")
     }
 }
 

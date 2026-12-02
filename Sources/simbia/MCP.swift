@@ -95,6 +95,7 @@ enum MCPServer {
                                 "stage": ["type": "string", "enum": Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue),
                                           "description": "script, mood, locations, blocking (3D), cast, props, voice, clips, check"],
                                 "name": ["type": "string", "description": "a short line under the tab, e.g. what this version is"],
+                                "summary": ["type": "string", "description": "script stage: the story in 3–5 short sentences, shown at the top of the script above the scenes (with items: [] it is added to a script already posted, nothing else changes)"],
                                 "items": ["type": "array", "description": "what to look at",
                                           "items": ["type": "object", "properties": [
                                             "id": ["type": "string", "description": "stays the same across versions, e.g. \"s1-kitchen\""],
@@ -266,7 +267,7 @@ enum MCPServer {
                 return (text("ad, stage (one of \(Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue).joined(separator: ", "))) and items [{id, takes:[{id, path}]}] are needed"), true)
             }
             do {
-                let posted = try Pipeline.post(stage: stage, name: a["name"] as? String, items: items, replace: a["replace"] as? Bool ?? false, root: w.root, ad: ad)
+                let posted = try Pipeline.post(stage: stage, name: a["name"] as? String, summary: a["summary"] as? String, items: items, replace: a["replace"] as? Bool ?? false, root: w.root, ad: ad)
                 var lines = ["\(Pipeline.slug(ad)) · \(stage.rawValue): \(posted.file.items.count) item(s), "
                              + posted.file.items.map { "\($0.id) v\($0.version)" }.joined(separator: ", ")]
                 if !posted.missing.isEmpty { lines.append("NOT ON THE DISK (the app shows them empty): " + posted.missing.joined(separator: ", ")) }

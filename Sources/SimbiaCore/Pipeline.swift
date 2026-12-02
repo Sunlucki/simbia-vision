@@ -126,6 +126,8 @@ public enum Pipeline {
         public var stage: Stage
         /// A line under the tab's name, e.g. "версия 3 · кухня, ночь".
         public var name: String?
+        /// The script's story in three to five sentences, at the top of the «Сценарий» tab (beside the original reference).
+        public var summary: String?
         public var items: [Item]
         public var postedAt: Date
 
@@ -379,7 +381,7 @@ public enum Pipeline {
     /// the person is asked again), new ones are added, the rest stay. `replace`: the stage becomes exactly `items`.
     /// Returns the stage as saved and the files of its takes that are not on the disk.
     @discardableResult
-    public static func post(stage: Stage, name: String?, items: [Item], replace: Bool = false, root: URL, ad: String) throws -> (file: StageFile, missing: [String]) {
+    public static func post(stage: Stage, name: String?, summary: String? = nil, items: [Item], replace: Bool = false, root: URL, ad: String) throws -> (file: StageFile, missing: [String]) {
         let url = folder(root: root, ad: ad).appending(path: "stages/\(stage.rawValue).json")
         var file = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(StageFile.self, from: $0) } ?? StageFile(stage: stage)
         let before = Dictionary(file.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -406,6 +408,7 @@ public enum Pipeline {
         }
         file.items = merged
         if let name { file.name = name }
+        if let summary { file.summary = summary.isEmpty ? nil : summary }
         file.postedAt = Date()
         try write(file, to: url)
         let board = Board(ad: slug(ad), folder: folder(root: root, ad: ad), root: root)
