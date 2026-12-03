@@ -838,15 +838,13 @@ private struct TransportBar: View {
     /// Over the video it is frosted glass; standing on the background it needs a real surface.
     var floating = true
 
-    /// The playhead's time, a few times a second (the clock itself ticks every frame).
-    @State private var now = 0.0
-
     var body: some View {
         // the time | previous caption · play/pause · next caption | the phone preview — the middle stays centred
         HStack(spacing: 0) {
-            Text(String(format: "%@ / %@", clock2(now), clock2(job.duration)))
-                .font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.text.opacity(0.8))
-                .lineLimit(1).minimumScaleFactor(0.7)
+            // an AppKit label fed by the clock: as a SwiftUI Text each new time laid the whole window out again
+            // (≈45 ms on a long edit, ten times a second while playing or scrubbing)
+            ClockLabel(clock: clock, duration: job.duration)
+                .frame(height: 16)
                 .padding(.leading, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             control("chevron.left.2", job.s.prevCue, active: true, action: job.previousCue)
@@ -866,14 +864,6 @@ private struct TransportBar: View {
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .modifier(TransportSurface(floating: floating))
-        .onReceive(clock.ticks.throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)) { now = $0 }
-        .onAppear { now = clock.time }
-    }
-
-    /// 0:26.1
-    private func clock2(_ t: Double) -> String {
-        let t = max(0, t)
-        return String(format: "%d:%04.1f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60))
     }
 
     private func control(_ symbol: String, _ hint: String, active: Bool,
@@ -884,6 +874,50 @@ private struct TransportBar: View {
         .buttonStyle(IconButtonStyle(size: 24))
         .frame(width: 48)
         .help(hint)
+    }
+}
+
+/// «0:26.1 / 4:02.9»: the playhead's time and the edit's length, written by the clock itself (ten times a second at
+/// most) into an AppKit label — no SwiftUI state changes, so nothing else is laid out for it.
+private struct ClockLabel: NSViewRepresentable {
+    let clock: PlayClock
+    let duration: Double
+
+    func makeNSView(context: Context) -> Label { Label(clock: clock, duration: duration) }
+    func updateNSView(_ view: Label, context: Context) { view.duration = duration }
+
+    final class Label: NSTextField {
+        var duration: Double { didSet { if duration != oldValue { write() } } }
+        private let clock: PlayClock
+        private var subscription: AnyCancellable?
+
+        init(clock: PlayClock, duration: Double) {
+            self.clock = clock; self.duration = duration
+            super.init(frame: .zero)
+            isEditable = false; isSelectable = false; isBordered = false; drawsBackground = false
+            font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            textColor = NSColor.white.withAlphaComponent(0.8)
+            lineBreakMode = .byClipping
+            setContentHuggingPriority(.defaultLow, for: .horizontal)
+            setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            subscription = clock.ticks.throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.write() } }
+            write()
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override var intrinsicContentSize: NSSize { NSSize(width: 120, height: 16) }       // steady: a new time moves nothing
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func write() {
+            let text = Self.clock(clock.time) + " / " + Self.clock(duration)
+            if stringValue != text { stringValue = text }
+        }
+
+        /// 0:26.1
+        private static func clock(_ t: Double) -> String {
+            let t = max(0, t)
+            return String(format: "%d:%04.1f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60))
+        }
     }
 }
 
@@ -910,8 +944,27 @@ private struct VideoCanvas: NSViewRepresentable {
             wantsLayer = true
             layer = playerLayer
             playerLayer.videoGravity = .resizeAspectFill
+            // a picture held over the player while a rebuilt preview takes over (`Notification.Name.previewHold`)
+            hold.contentsGravity = .resizeAspectFill
+            hold.masksToBounds = true
+            hold.isHidden = true
+            hold.actions = ["contents": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            playerLayer.addSublayer(hold)
+            observer = NotificationCenter.default.addObserver(forName: .previewHold, object: nil, queue: .main) { [weak self] note in
+                nonisolated(unsafe) let surface = (note.userInfo?["frame"]).flatMap { CVPixelBufferGetIOSurface(($0 as! CVPixelBuffer))?.takeUnretainedValue() }
+                nonisolated(unsafe) let from = note.object as AnyObject?
+                MainActor.assumeIsolated {
+                    guard let self, from === self.playerLayer.player else { return }
+                    self.hold.frame = self.playerLayer.bounds
+                    self.hold.contents = surface
+                    self.hold.isHidden = surface == nil
+                }
+            }
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        private let hold = CALayer()
+        private var observer: NSObjectProtocol?
+        override func layout() { super.layout(); hold.frame = playerLayer.bounds }
     }
 }
 

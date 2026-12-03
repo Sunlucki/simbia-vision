@@ -20,6 +20,10 @@ public struct BuiltComposition: @unchecked Sendable {
         item.videoComposition = video
         item.audioMix = audio
         item.audioTimePitchAlgorithm = .spectral         // sound at another speed keeps its pitch
+        // no spatial audio: the system set its spatialiser up anew for every sound track of every new item (and took
+        // the old item's down), a few hundred ms each — with a dozen tracks the preview showed nothing for 7–20 s
+        // after each rebuild. The edit's sound is plain stereo.
+        item.allowedAudioSpatializationFormats = []
         return item
     }
 }

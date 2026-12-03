@@ -206,6 +206,84 @@ import SimbiaCore
         case "drag":
             guard let x1 = number(1), let y1 = number(2), let x2 = number(3), let y2 = number(4) else { return "drag x1 y1 x2 y2" }
             return drag(from: CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2), release: words.last != "hold")
+        case "seektime":                       // seektime <out> <t> <t> …: each seek's time until its picture is drawn; "rebuild" in place of a time rebuilds the preview first
+            guard words.count > 2 else { return "seektime <out> <t|rebuild> …" }
+            let out = words[1], steps = Array(words[2...])
+            Task { @MainActor in
+                var lines: [String] = []
+                for step in steps {
+                    let began = ProcessInfo.processInfo.systemUptime
+                    let before = SimbiaCompositor.framesDrawn
+                    if step == "rebuild" {
+                        let item = job.player.currentItem
+                        job.rebuildComposition()
+                        while job.player.currentItem === item, ProcessInfo.processInfo.systemUptime - began < 30 { try? await Task.sleep(for: .milliseconds(2)) }
+                        let swapped = ProcessInfo.processInfo.systemUptime
+                        let then = SimbiaCompositor.framesDrawn
+                        while SimbiaCompositor.framesDrawn == then, ProcessInfo.processInfo.systemUptime - swapped < 30 { try? await Task.sleep(for: .milliseconds(2)) }
+                        lines.append(String(format: "rebuild: built in %.0f ms, then no picture for %.0f ms", (swapped - began) * 1000, (ProcessInfo.processInfo.systemUptime - swapped) * 1000))
+                    } else if let t = Double(step) {
+                        job.seek(t)
+                        let called = ProcessInfo.processInfo.systemUptime
+                        while SimbiaCompositor.framesDrawn == before, ProcessInfo.processInfo.systemUptime - began < 30 { try? await Task.sleep(for: .milliseconds(2)) }
+                        lines.append(String(format: "seek %.1f: call %.0f ms, picture after %.0f ms", t, (called - began) * 1000, (ProcessInfo.processInfo.systemUptime - began) * 1000))
+                    }
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+                try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+            }
+            return "timing"
+        case "scrub":                          // scrub <from> <to> <steps> <ms> <out>: seeks as a drag does, one every <ms>; latencies written to <out>
+            guard let a = number(1), let b = number(2), let n = number(3).map(Int.init), let ms = number(4), words.count > 5, n > 1 else { return "scrub <from> <to> <steps> <ms> <out>" }
+            let raw = words[5] == "raw"                 // the player alone, the editor's playhead left where it is
+            let out = words[(raw ? 6 : 5)...].joined(separator: " ")
+            Task { @MainActor in
+                SimbiaCompositor.resetStats()
+                let began = ProcessInfo.processInfo.systemUptime
+                final class Tally: @unchecked Sendable { var done: [Double] = [], dropped = 0, finishedAll = 0.0, black = 0, pictures = 0, none = 0 }
+                let tally = Tally()
+                for i in 0..<n {
+                    let asked = ProcessInfo.processInfo.systemUptime
+                    let t = a + (b - a) * Double(i) / Double(n - 1)
+                    if raw {
+                        job.player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: { _ in })
+                    } else { job.seek(t) }
+                    _ = asked
+                    try? await Task.sleep(for: .milliseconds(Int(ms)))
+                    // what the player has to show now: nothing, a black picture, or a picture
+                    if let item = job.player.currentItem {
+                        if scrubOutput == nil || !item.outputs.contains(where: { $0 === scrubOutput }) {
+                            let o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+                            item.add(o); scrubOutput = o
+                        } else if let o = scrubOutput, o.hasNewPixelBuffer(forItemTime: item.currentTime()),
+                                  let buffer = o.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil) {
+                            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                                let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), row = CVPixelBufferGetBytesPerRow(buffer)
+                                var sum = 0, count = 0
+                                for y in stride(from: h / 10, to: h, by: h / 10) { for x in stride(from: w / 10, to: w, by: w / 10) {
+                                    let px = base.advanced(by: y * row + x * 4).assumingMemoryBound(to: UInt8.self)
+                                    sum += Int(px[0]) + Int(px[1]) + Int(px[2]); count += 3
+                                } }
+                                if count > 0, sum / count < 4 { tally.black += 1 } else { tally.pictures += 1 }
+                            }
+                            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+                        } else { tally.none += 1 }
+                    }
+                }
+                let asked = ProcessInfo.processInfo.systemUptime
+                var settled = SimbiaCompositor.framesDrawn, quiet = 0
+                while quiet < 15, ProcessInfo.processInfo.systemUptime - asked < 20 {       // until no new picture for 150 ms
+                    try? await Task.sleep(for: .milliseconds(10))
+                    if SimbiaCompositor.framesDrawn == settled { quiet += 1 } else { settled = SimbiaCompositor.framesDrawn; quiet = 0; tally.finishedAll = ProcessInfo.processInfo.systemUptime }
+                }
+                let s = SimbiaCompositor.currentStats
+                let text = String(format: "seeks %d every %.0f ms (%.2f s): pictures drawn %d (%.1f ms each, slowest %.0f ms), black (no footage) %d, cancelled %d; the loop took %.2f s; at the steps: new picture %d, black %d, none %d",
+                                  n, ms, Double(n) * ms / 1000, s.frames, s.frames > 0 ? s.seconds / Double(s.frames) * 1000 : 0, s.slowest * 1000, s.empty, s.cancelled,
+                                  asked - began, tally.pictures, tally.black, tally.none)
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+            }
+            return "scrubbing"
         case "drawn":                          // frames the compositor has drawn so far (two calls a few seconds apart: the preview's fps)
             return "drawn \(SimbiaCompositor.framesDrawn) at \(String(format: "%.3f", ProcessInfo.processInfo.systemUptime))"
         case "stage":                          // stage <script|mood|…|edit|check>: a tab of the ad's pipeline | stage: where it is
@@ -875,6 +953,7 @@ import SimbiaCore
     // MARK: Pictures
 
     private var output: AVPlayerItemVideoOutput?
+    private var scrubOutput: AVPlayerItemVideoOutput?
 
     private func videoFrame(_ item: AVPlayerItem, at time: CMTime, to path: String) -> String {
         if output == nil || !item.outputs.contains(where: { $0 === output }) {

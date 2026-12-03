@@ -688,14 +688,28 @@ extension Job {
                 self.appendLog(String(format: "Preview rebuilt in %.2f s", Date().timeIntervalSince(started)))
                 // where the playhead is now — playback went on while the sound was being analysed
                 let playing = self.isPlaying, time = self.currentTime
+                let old = self.sync.built?.context
                 self.sync.built = built
                 built.context.showMatte(self.sync.matteLayer)
                 // the blur across cuts is measured in the background (frames don't wait for it); kept across rebuilds
                 Task.detached(priority: .utility) { await built.context.prepareEdges() }
                 self.measureKeys(built.context)
                 if playing { self.player.pause() }         // the new item would play from 0 until the seek lands
+                // the picture on screen stays until the new item has drawn its own (the player shows black in between)
+                let held = old.flatMap { SimbiaCompositor.lastFrame(of: $0) }
+                if !playing, let held { NotificationCenter.default.post(name: .previewHold, object: self.player, userInfo: ["frame": held]) }
+                let drawn = SimbiaCompositor.framesDrawn
                 self.player.replaceCurrentItem(with: built.playerItem())
                 self.seek(time, thenPlay: playing)
+                if !playing, held != nil {
+                    let player = self.player
+                    Task { @MainActor in
+                        let began = Date()
+                        while SimbiaCompositor.framesDrawn == drawn, Date().timeIntervalSince(began) < 3 { try? await Task.sleep(for: .milliseconds(8)) }
+                        try? await Task.sleep(for: .milliseconds(60))       // drawn is not yet shown: a few display frames
+                        NotificationCenter.default.post(name: .previewHold, object: player)
+                    }
+                }
                 if !built.missing.isEmpty {
                     let names = built.missing.map { ($0 as NSString).lastPathComponent }
                     self.show(self.t("Не найдены файлы (показаны чёрным): ", "Files not found (shown as black): ", "Fichiers introuvables (affichés en noir) : ")
@@ -727,3 +741,8 @@ extension Job {
 }
 
 extension TextAlign: Codable {}
+
+extension Notification.Name {
+    /// The preview keeps a picture on screen (`userInfo["frame"]`, a pixel buffer) over its player — or lets go of it.
+    static let previewHold = Notification.Name("simbia.previewHold")
+}

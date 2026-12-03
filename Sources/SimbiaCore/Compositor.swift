@@ -361,15 +361,33 @@ public final class SimbiaCompositor: NSObject, AVVideoCompositing {
     /// Frames drawn so far by every compositor — the app's watch for a preview that plays on without new pictures.
     public static var framesDrawn: Int { countLock.withLock { drawn } }
     nonisolated(unsafe) private static var drawn = 0
+    /// Measurements since the last `resetStats()`: frames drawn, their time, the slowest, frames whose footage did not
+    /// arrive (drawn black), frames cancelled.
+    public struct Stats: Sendable { public var frames = 0, seconds = 0.0, slowest = 0.0, empty = 0, cancelled = 0 }
+    nonisolated(unsafe) private static var stats = Stats()
+    /// The picture drawn last, and the build it belongs to: what the preview holds on screen while a new build takes over.
+    nonisolated(unsafe) private static var last: (context: ObjectIdentifier, buffer: CVPixelBuffer)?
+    public static func lastFrame(of context: RenderContext) -> CVPixelBuffer? {
+        countLock.withLock { last?.context == ObjectIdentifier(context) ? last?.buffer : nil }
+    }
+    public static func resetStats() { countLock.withLock { stats = Stats() } }
+    public static var currentStats: Stats { countLock.withLock { stats } }
     private static let countLock = NSLock()
 
     public func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         queue.async { [self] in
-            if lock.withLock({ cancelling }) { request.finishCancelledRequest(); return }
+            if lock.withLock({ cancelling }) { request.finishCancelledRequest(); Self.countLock.withLock { Self.stats.cancelled += 1 }; return }
             autoreleasepool {
                 do {
-                    request.finish(withComposedVideoFrame: try Self.render(request))
-                    Self.countLock.withLock { Self.drawn += 1 }
+                    let began = CFAbsoluteTimeGetCurrent()
+                    let buffer = try Self.render(request)
+                    request.finish(withComposedVideoFrame: buffer)
+                    if let context = (request.videoCompositionInstruction as? ShotInstruction)?.context
+                        ?? (request.videoCompositionInstruction as? TransitionInstruction)?.context {
+                        Self.countLock.withLock { Self.last = (ObjectIdentifier(context), buffer) }
+                    }
+                    let took = CFAbsoluteTimeGetCurrent() - began
+                    Self.countLock.withLock { Self.drawn += 1; Self.stats.frames += 1; Self.stats.seconds += took; Self.stats.slowest = max(Self.stats.slowest, took) }
                 }
                 catch {
                     Self.report?("frame at \(String(format: "%.2f", request.compositionTime.seconds)) s: \(error.localizedDescription)")
@@ -416,6 +434,7 @@ public final class SimbiaCompositor: NSObject, AVVideoCompositing {
             image = Frame.finish(layered(TransitionRender.blend(a, b, transition.clip, progress: p, size: context.size), context), context: context, time: t)
         } else if let instruction = request.videoCompositionInstruction as? ShotInstruction {
             context = instruction.context
+            if instruction.track != kCMPersistentTrackID_Invalid, frame(instruction.track) == nil { countLock.withLock { stats.empty += 1 } }
             image = Frame.finish(layered(Frame.shot(instruction, source: frame(instruction.track), previous: frame(instruction.previous),
                                                     next: frame(instruction.next), time: t), context), context: context, time: t)
         } else {
