@@ -69,6 +69,7 @@ final class FilterPresets: ObservableObject {
     static func kept(_ g: Grade) -> Grade {
         var k = g
         k.on = true; k.gain = [1, 1, 1]; k.offset = [0, 0, 0]; k.match = 1; k.scene = nil
+        k.look = nil                      // kept beside the grade (`Filter.look`)
         return k
     }
 }
@@ -88,6 +89,7 @@ extension Job {
             g.on = true
             g.exposure = p.exposure; g.contrast = p.contrast; g.saturation = p.saturation; g.warmth = p.warmth; g.tint = p.tint
             g.lips = p.lips; g.lipColour = p.lipColour; g.lipSoftness = p.lipSoftness; g.lipTeeth = p.lipTeeth
+            g.look = preset.look
         }
     }
 
@@ -95,7 +97,7 @@ extension Job {
     func applyFilterPreset(_ preset: FilterPresets.Filter, to id: String) {
         updateFilter(id) { clip in
             clip.grade = FilterPresets.kept(preset.grade)
-            clip.look = preset.look
+            clip.look = preset.look ?? preset.grade.look
             if clip.label == nil || clip.label == t("Фильтр", "Filter", "Filtre") { clip.label = preset.name }
         }
     }
@@ -108,6 +110,11 @@ extension Job {
             clip.take(look)
             if clip.label == nil || clip.label == t("Фильтр", "Filter", "Filtre") { clip.label = name }
         }
+    }
+
+    /// An overall filter's settings as a shot's own colour; its match to the scene and its lipstick stay.
+    func applyLookPreset(_ look: ColourLook, toShot id: String) {
+        updateGrade(id) { $0.on = true; $0.take(look) }
     }
 }
 
@@ -129,7 +136,19 @@ struct FilterPresetStrip: View {
         }
     }
     private var forLook: Bool { if case .look = target { return true }; return false }
-    private var clip: FilterClip? { if case .filter(let c) = target { return c }; return nil }
+    /// The filter picked on the track — or a shot's own colour as one (its look beside its grade), to compare and save alike.
+    private var clip: FilterClip? {
+        switch target {
+        case .look: return nil
+        case .filter(let c): return c
+        case .shot(let shot):
+            var c = FilterClip(id: "", start: 0, duration: 1)
+            c.grade = FilterPresets.kept(shot.grade ?? Grade()); c.look = shot.grade?.look
+            return c
+        }
+    }
+    /// The picked filter's name, for a new preset.
+    private var clipLabel: String? { if case .filter(let c) = target { return c.label }; return nil }
     /// A filter over a stretch as it would be with this overall filter on it.
     private func taking(_ look: ColourLook, _ clip: FilterClip) -> FilterClip { var c = clip; c.take(look); return c }
     @State private var naming = false
@@ -149,10 +168,10 @@ struct FilterPresetStrip: View {
             // a shot takes a preset's grade alone; a filter over a stretch its look too — and any overall filter
             let own = clip?.look
             let mine = FilterPresets.kept(g)
-            let same: (FilterClip) -> Bool = { c in var k = c.grade; k.on = true; return mine == k && own == c.look }
+            let same: (FilterClip) -> Bool = { c in var k = c.grade; k.on = true; k.look = nil; return mine == k && own == c.look }
             return store.filters.map { p in
                 Cell(id: p.id, name: p.name, detail: Self.detail(p.grade, job) + (p.look == nil ? "" : " +"),
-                     current: FilterPresets.kept(g) == FilterPresets.kept(p.grade) && (clip == nil || own == p.look))
+                     current: mine == FilterPresets.kept(p.grade) && own == p.look)
             } + (clip.map { c in
                 [Cell(id: Self.film, name: filmName, detail: filmDetail, current: same(taking(.film, c)))]
                     + store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: same(taking($0.look, c))) }
@@ -161,8 +180,7 @@ struct FilterPresetStrip: View {
             + store.looks.map { Cell(id: $0.id, name: $0.name, detail: Self.detail($0.look, job), current: look == $0.look) }
         VStack(alignment: .leading, spacing: 8) {
             FieldLabel(forLook ? job.t("Мои общие фильтры", "My overall filters", "Mes filtres généraux")
-                                   : clip != nil ? job.t("Мои фильтры для шотов и общие", "My shot filters and the overall ones", "Mes filtres de plan et généraux")
-                                   : job.t("Мои фильтры для шотов", "My shot filters", "Mes filtres de plan"))
+                                   : job.t("Мои фильтры для шотов и общие", "My shot filters and the overall ones", "Mes filtres de plan et généraux"))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     saveCell
@@ -179,7 +197,7 @@ struct FilterPresetStrip: View {
     private var saveCell: some View {
         let empty = forLook && job.project?.look == nil
         return Button {
-            name = clip?.label.flatMap { $0 == job.t("Фильтр", "Filter", "Filtre") ? nil : $0 }
+            name = clipLabel.flatMap { $0 == job.t("Фильтр", "Filter", "Filtre") ? nil : $0 }
                 ?? job.t("Мой фильтр", "My filter", "Mon filtre") + " \((forLook ? store.looks.count : store.filters.count) + 1)"
             naming = true
         } label: {
@@ -278,7 +296,10 @@ struct FilterPresetStrip: View {
             if let preset = store.filters.first(where: { $0.id == id }) { job.applyFilterPreset(preset, to: clip.id) }
             else if id == Self.film { job.applyLookPreset(.film, name: job.t("Плёнка", "Film", "Pellicule"), toFilter: clip.id) }
             else if let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset.look, name: preset.name, toFilter: clip.id) }
-        case .shot(let shot): if let preset = store.filters.first(where: { $0.id == id }) { job.applyShotPreset(preset, to: shot.id) }
+        case .shot(let shot):
+            if let preset = store.filters.first(where: { $0.id == id }) { job.applyShotPreset(preset, to: shot.id) }
+            else if id == Self.film { job.applyLookPreset(.film, toShot: shot.id) }
+            else if let preset = store.looks.first(where: { $0.id == id }) { job.applyLookPreset(preset.look, toShot: shot.id) }
         }
     }
 

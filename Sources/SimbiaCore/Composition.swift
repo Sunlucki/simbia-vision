@@ -39,6 +39,7 @@ extension Project {
     /// The look asks for motion blur: the build carries the footage a second time, one frame late.
     public var wantsPreviousFrame: Bool {
         (look?.on ?? false) && (look?.motionBlur ?? 0) > 0.001 || filters.contains { $0.grade.on && ($0.look?.motionBlur ?? 0) > 0.001 }
+            || (shots + layers).contains { ($0.grade?.on ?? false) && ($0.grade?.look?.motionBlur ?? 0) > 0.001 }
     }
 
     public static let stillTypes: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "tif", "tiff"]

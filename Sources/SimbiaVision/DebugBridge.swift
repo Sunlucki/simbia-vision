@@ -530,6 +530,9 @@ import SimbiaCore
             guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "no image" }
             do { try png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); return "wrote" } catch { return error.localizedDescription }
+        case "shotfilm":                       // shotfilm <shot #>: «Плёнка · как Seedance» as that shot's own colour
+            guard words.count > 1, let k = Int(words[1]), job.shots.indices.contains(k) else { return "shotfilm <shot #>" }
+            job.applyLookPreset(.film, toShot: job.shots[k].id); return "film on \(k)"
         case "shotpreset":                     // shotpreset <shot #> <preset id>: a saved shot filter as that shot's colour
             guard words.count > 2, let k = Int(words[1]), job.shots.indices.contains(k) else { return "shotpreset <shot #> <id>" }
             FilterPresets.shared.load(job.workspace)

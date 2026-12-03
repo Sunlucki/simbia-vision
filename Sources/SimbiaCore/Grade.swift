@@ -34,6 +34,10 @@ public struct Grade: Codable, Equatable, Sendable {
     /// A split-face take: the lipstick on one half of the mouth only, "left" or "right" of the picture, cut at the
     /// face's middle line; nil = the whole mouth.
     public var lipSide: String?
+    /// A shot's own colour only: everything else the overall filter has, on this shot alone — the curve (`contrast`),
+    /// `split`, `fade`, `vignette`, `grain`, `chromatic`, `soften`, `motionBlur`, `cutBlur` (its `on` is not read).
+    /// nil = none. A filter over a stretch keeps its own in `FilterClip.look`.
+    public var look: ColourLook?
 
     public init() {}
 
@@ -55,13 +59,23 @@ public struct Grade: Codable, Equatable, Sendable {
         lipSoftness = try c.value(.lipSoftness, d.lipSoftness)
         lipTeeth = try c.value(.lipTeeth, d.lipTeeth)
         lipSide = try c.decodeIfPresent(String.self, forKey: .lipSide)
+        look = try c.decodeIfPresent(ColourLook.self, forKey: .look)
+    }
+
+    /// An overall filter's settings as this colour's: brightness, saturation, warmth and tint go to the sliders a shot
+    /// always had, the rest stays a look. The match and the lipstick stay.
+    public mutating func take(_ preset: ColourLook) {
+        exposure = preset.brightness; contrast = 1; saturation = preset.saturation; warmth = preset.warmth; tint = preset.tint
+        var l = preset
+        l.on = true; l.brightness = 0; l.saturation = 1; l.warmth = 0; l.tint = 0
+        look = l == .neutral ? nil : l
     }
 
     /// Has a match from Claude (not just hand adjustments).
     public var hasMatch: Bool { gain != [1, 1, 1] || offset != [0, 0, 0] }
 
     /// The hand adjustments are all at their defaults.
-    public var untouched: Bool { exposure == 0 && contrast == 1 && saturation == 1 && warmth == 0 && tint == 0 && lips == 0 }
+    public var untouched: Bool { exposure == 0 && contrast == 1 && saturation == 1 && warmth == 0 && tint == 0 && lips == 0 && look == nil }
 
     func applied(to image: CIImage) -> CIImage {
         func channel(_ k: Int) -> Double { 1 + ((gain[safe: k] ?? 1) - 1) * match }
@@ -331,11 +345,8 @@ public struct FilterClip: Codable, Equatable, Identifiable, Sendable {
     /// An overall filter's settings as this filter's: brightness, saturation, warmth and tint go to its own sliders
     /// (the same sliders the filter always had), the rest stays a look. Its lipstick stays.
     public mutating func take(_ preset: ColourLook) {
-        grade.exposure = preset.brightness; grade.contrast = 1; grade.saturation = preset.saturation
-        grade.warmth = preset.warmth; grade.tint = preset.tint
-        var l = preset
-        l.on = true; l.brightness = 0; l.saturation = 1; l.warmth = 0; l.tint = 0
-        look = l == .neutral ? nil : l
+        grade.take(preset)
+        look = grade.look; grade.look = nil
     }
 }
 
@@ -345,7 +356,10 @@ enum Colour {
                       cube: (ColourLook) -> Data) -> CIImage {
         if let grade, !grade.on { return image }
         var out = image
-        if let grade { out = grade.applied(to: out) }
+        if let grade {
+            out = grade.applied(to: out)
+            if let own = grade.look { out = own.applied(to: out, size: size, frame: frame, cube: own.cubeIsNeutral ? Data() : cube(own)) }
+        }
         for filter in filters where filter.grade.on {
             out = filter.grade.applied(to: out)
             if let own = filter.look { out = own.applied(to: out, size: size, frame: frame, cube: own.cubeIsNeutral ? Data() : cube(own)) }
@@ -354,12 +368,12 @@ enum Colour {
         return out
     }
 
-    /// The motion blur at this moment: the overall filter's, or — when it has none — the strongest of the filters over
-    /// the moment. nil = none.
+    /// The motion blur at this moment: the overall filter's, or — when it has none — the strongest of the shot's own and
+    /// the filters' over the moment. nil = none.
     static func motion(grade: Grade?, filters: [FilterClip], look: ColourLook?) -> (shutter: Double, cuts: Bool)? {
         guard grade?.on ?? true else { return nil }
         if let look, look.on, look.motionBlur > 0.001 { return (look.motionBlur, look.cutBlur) }
-        let own = filters.filter { $0.grade.on }.compactMap(\.look).filter { $0.motionBlur > 0.001 }
+        let own = ([grade?.look] + filters.filter { $0.grade.on }.map(\.look)).compactMap { $0 }.filter { $0.motionBlur > 0.001 }
         guard let shutter = own.map(\.motionBlur).max() else { return nil }
         return (shutter, own.contains { $0.cutBlur })
     }

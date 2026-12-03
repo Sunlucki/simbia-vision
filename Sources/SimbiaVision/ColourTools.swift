@@ -9,6 +9,7 @@ extension Job {
         updateShot(id, undoable: undoable) { s in
             var g = s.grade ?? Grade()
             change(&g)
+            if var l = g.look { l.on = true; g.look = l == .neutral ? nil : l }
             s.grade = g
         }
         pushColour()
@@ -38,7 +39,16 @@ extension Job {
     /// The hand adjustments back to zero; Claude's match (and how much of it is used) stays.
     func resetGrade(_ id: String) {
         updateGrade(id) { g in
-            g.on = true; g.exposure = 0; g.contrast = 1; g.saturation = 1; g.warmth = 0; g.tint = 0
+            g.on = true; g.exposure = 0; g.contrast = 1; g.saturation = 1; g.warmth = 0; g.tint = 0; g.look = nil
+        }
+    }
+
+    /// What the overall filter has and a shot's five sliders don't, on this shot alone.
+    func updateGradeLook(_ id: String, undoable: Bool = true, _ change: (inout ColourLook) -> Void) {
+        updateGrade(id, undoable: undoable) { g in
+            var l = g.look ?? .neutral
+            change(&l)
+            g.look = l
         }
     }
 
@@ -136,8 +146,12 @@ struct ShotColour: View {
     @ObservedObject var job: Job
     let shot: Shot
 
+    private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))" }
+    private func look(_ change: @escaping (inout ColourLook) -> Void) { job.updateGradeLook(shot.id, undoable: false, change) }
+
     var body: some View {
         let g = shot.grade ?? Grade()
+        let l = g.look ?? .neutral
         VStack(alignment: .leading, spacing: 10) {
             // the saved shot filters, the same as under the Filters track: a click puts one on as this shot's colour
             FilterPresetStrip(job: job, target: .shot(shot))
@@ -165,10 +179,48 @@ struct ShotColour: View {
                     GridRow {
                         ColourSlider(job: job, label: job.t("Оттенок", "Tint", "Teinte"), value: g.tint, range: -1...1, neutral: 0,
                                      text: signed(g.tint)) { v in job.updateGrade(shot.id, undoable: false) { $0.tint = v } }
-                        if g.hasMatch {
+                        ColourSlider(job: job, label: job.t("Контраст · кривая", "Contrast · curve", "Contraste · courbe"), value: l.contrast, range: -1...1, neutral: 0,
+                                     text: percent(l.contrast)) { v in look { $0.contrast = v } }
+                    }
+                    GridRow {
+                        ColourSlider(job: job, label: job.t("Бирюзовые тени · тёплые света", "Teal shadows · warm highlights", "Ombres bleu canard · hautes lumières chaudes"), value: l.split,
+                                     range: 0...1, neutral: 0, text: percent(l.split)) { v in look { $0.split = v } }
+                        ColourSlider(job: job, label: job.t("Мягкий чёрный", "Lifted blacks", "Noirs relevés"), value: l.fade, range: 0...1, neutral: 0,
+                                     text: percent(l.fade)) { v in look { $0.fade = v } }
+                    }
+                    GridRow {
+                        ColourSlider(job: job, label: job.t("Виньетка", "Vignette", "Vignettage"), value: l.vignette, range: 0...1, neutral: 0,
+                                     text: percent(l.vignette)) { v in look { $0.vignette = v } }
+                        ColourSlider(job: job, label: job.t("Зерно", "Grain"), value: l.grain, range: 0...1, neutral: 0,
+                                     text: percent(l.grain)) { v in look { $0.grain = v } }
+                    }
+                    GridRow {
+                        ColourSlider(job: job, label: job.t("Хроматические аберрации", "Chromatic aberration", "Aberration chromatique"), value: l.chromatic,
+                                     range: 0...1, neutral: 0, text: percent(l.chromatic)) { v in look { $0.chromatic = v } }
+                        ColourSlider(job: job, label: job.t("Мягкость", "Softness", "Douceur"), value: l.soften, range: 0...3, neutral: 0,
+                                     text: String(format: "%.1f", l.soften)) { v in look { $0.soften = v } }
+                            .help(job.t("Лёгкое размытие картинки у этого шота: снимает цифровую резкость сгенерированных клипов. Субтитры и заголовки остаются чёткими",
+                                        "A light blur over the picture on this shot: takes the digital sharpness off generated clips. Captions and titles stay sharp",
+                                        "Un léger flou sur l’image sur ce plan : enlève la netteté numérique des clips générés. Sous-titres et titres restent nets"))
+                    }
+                    GridRow {
+                        ColourSlider(job: job, label: job.t("Размытие движения · затвор", "Motion blur · shutter", "Flou de mouvement · obturateur"), value: l.motionBlur, range: 0...1,
+                                     neutral: 0, text: "\(Int((l.motionBlur * 360).rounded()))°") { v in look { $0.motionBlur = v } }
+                            .help(job.t("Только у этого шота. Если размытие движения включено в общем фильтре, действует общее. Включение и выключение пересобирает превью",
+                                        "On this shot only. When the overall filter has motion blur on, the overall one is used. Switching it on or off rebuilds the preview",
+                                        "Sur ce plan seulement. Si le filtre général a du flou de mouvement, c’est lui qui s’applique. L’activer ou le couper reconstruit l’aperçu"))
+                        HStack {
+                            FieldLabel(job.t("Размытие на склейках", "Blur across cuts", "Flou sur les coupes"))
+                            Spacer()
+                            Switch(isOn: l.cutBlur) { job.updateGradeLook(shot.id) { $0.cutBlur.toggle() } }
+                        }
+                        .disabled(l.motionBlur <= 0.001)
+                        .opacity(l.motionBlur <= 0.001 ? 0.45 : 1)
+                    }
+                    if g.hasMatch {
+                        GridRow {
                             ColourSlider(job: job, label: job.t("Подгонка к сцене", "Match to scene", "Raccord à la scène"), value: g.match, range: 0...1, neutral: 0.7,
                                          text: "\(Int((g.match * 100).rounded())) %") { v in job.updateGrade(shot.id, undoable: false) { $0.match = v } }
-                        } else {
                             Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                         }
                     }

@@ -91,10 +91,10 @@ public final class RenderContext: @unchecked Sendable {
             guard Self.edges.count > mine.count + 48 else { return }
             for key in Self.edges.keys where !mine.contains(key) { Self.edges.removeValue(forKey: key) }
         }
-        let (look, filters) = lock.withLock { (self.look, self.filters) }
+        let (look, filters, grades) = lock.withLock { (self.look, self.filters, self.grades) }
         let overall = look.map { $0.on && $0.motionBlur > 0.001 } ?? false
-        guard overall ? look?.cutBlur ?? false
-                      : filters.contains(where: { $0.grade.on && ($0.look?.motionBlur ?? 0) > 0.001 && $0.look?.cutBlur ?? false }) else { return }
+        let own = filters.filter { $0.grade.on }.compactMap(\.look) + grades.values.filter { $0.on }.compactMap(\.look)
+        guard overall ? look?.cutBlur ?? false : own.contains(where: { $0.motionBlur > 0.001 && $0.cutBlur }) else { return }
         var todo: [(Shot, Bool)] = []
         for (i, shot) in ordered.enumerated() {
             if i + 1 < ordered.count, !transitionAfter.contains(shot.id) { todo.append((shot, true)); todo.append((ordered[i + 1], false)) }

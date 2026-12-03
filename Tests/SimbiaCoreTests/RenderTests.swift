@@ -372,6 +372,17 @@ final class RenderTests: XCTestCase {
         let lifted = red(Colour.apply(grey, grade: nil, filters: [faded], look: nil, size: size, frame: 0, cube: { $0.cube() }))
         XCTAssertEqual(Int(plain), 128, accuracy: 2)
         XCTAssertGreaterThan(Int(lifted), Int(plain) + 5)
+        // a shot's own colour carries the same
+        var own = Grade(); own.take(.film)
+        XCTAssertEqual(own.exposure, 0.035); XCTAssertEqual(own.look?.grain, 0.13); XCTAssertFalse(own.untouched)
+        XCTAssertEqual(try JSONDecoder().decode(Grade.self, from: JSONEncoder().encode(own)), own)
+        XCTAssertFalse(String(data: try JSONEncoder().encode(Grade()), encoding: .utf8)!.contains("look"))
+        var shotGrade = Grade(); shotGrade.look = l
+        XCTAssertEqual(red(Colour.apply(grey, grade: shotGrade, filters: [], look: nil, size: size, frame: 0, cube: { $0.cube() })), lifted)
+        var moving = Grade(); var m = ColourLook.neutral; m.motionBlur = 0.75; moving.look = m
+        XCTAssertEqual(Colour.motion(grade: moving, filters: [], look: nil)?.shutter, 0.75)
+        let shots = try JSONDecoder().decode(Project.self, from: Data(#"{"shots": [{"id": "a", "src": "a.mp4", "start": 0, "end": 1, "grade": {"look": {"motionBlur": 0.5}}}]}"#.utf8))
+        XCTAssertTrue(shots.wantsPreviousFrame)
     }
 
     /// «Перенос по запятой»: a caption too long for one line breaks after its comma; one that fits stays whole.
