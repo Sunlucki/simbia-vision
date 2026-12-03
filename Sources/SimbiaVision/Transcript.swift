@@ -228,13 +228,22 @@ struct CaptionEditor: View {
                     Nudge(job: job) { job.nudge(cue.id, end: $0) }
                     Spacer(minLength: 0)
                 }
-                PillGrid(columns: 5) {
+                PillGrid(columns: 6) {
                     Pill(job.t("С предыдущим", "With previous", "Avec le précédent"), icon: "arrow.left.to.line") { job.mergeWithPrevious(cue.id) }
                         .disabled(k == 0).help(job.t("Объединить с предыдущим субтитром", "Join with the previous caption", "Joindre au sous-titre précédent"))
                     Pill(job.t("Со следующим", "With next", "Avec le suivant"), icon: "arrow.right.to.line") { job.mergeWithNext(cue.id) }
                         .disabled(k + 1 >= ordered.count).help(job.t("Объединить со следующим субтитром · M", "Join with the next caption · M", "Joindre au sous-titre suivant · M"))
                     Pill(job.t("Разделить", "Split", "Scinder"), icon: "scissors") { job.splitAtPlayhead() }
                         .help(job.t("Разрезать по курсору воспроизведения · S", "Split at the playhead · S", "Scinder à la tête de lecture · S"))
+                    let broken = job.hasLineBreak(cue.id)
+                    let word = job.lineBreakWord(cue.id).map { i in job.timedWords(of: cue)[i].text }
+                    Pill(broken ? job.t("Убрать перенос", "No line break", "Sans retour") : job.t("Новая строка", "New line", "Nouvelle ligne"), icon: "return") {
+                        job.toggleLineBreakAtPlayhead(cue.id)
+                    }
+                    .disabled(!broken && word == nil)
+                    .help(broken ? job.t("Убрать ручной перенос: строки снова делит программа", "Remove the break set by hand: the lines are split automatically again", "Retirer le retour manuel : les lignes sont de nouveau coupées automatiquement")
+                          : word.map { job.t("Вторая строка начнётся со слова «\($0)» — оно под курсором воспроизведения", "The second line starts with «\($0)», the word at the playhead", "La deuxième ligne commence par « \($0) », le mot sous la tête de lecture") }
+                          ?? job.t("Поставьте курсор воспроизведения на слово, с которого начнётся вторая строка", "Put the playhead on the word the second line starts with", "Placez la tête de lecture sur le mot qui commence la deuxième ligne"))
                     Pill(starts.indices.contains(k) && starts[k] && k > 0 ? job.t("Слить абзацы", "Join paragraphs", "Fusionner les paragraphes") : job.t("Новый абзац", "New paragraph", "Nouveau paragraphe"),
                          icon: "paragraphsign") { job.toggleParagraph(at: cue.id) }
                         .disabled(k == 0)

@@ -89,6 +89,34 @@ extension Job {
         cues[i].words = words
     }
 
+    /// The caption has a line break set by hand.
+    func hasLineBreak(_ id: Cue.ID) -> Bool {
+        cues.first { $0.id == id }.map { timedWords(of: $0).dropLast().contains { $0.br == true } } ?? false
+    }
+
+    /// The word of the caption a new line would start with, by the playhead: the word under it, or the next one when
+    /// it stands between two (nil: the playhead is before the second word or past the last).
+    func lineBreakWord(_ id: Cue.ID) -> Int? {
+        guard let cue = cues.first(where: { $0.id == id }) else { return nil }
+        let words = timedWords(of: cue)
+        guard let index = words.firstIndex(where: { currentTime < $0.end - 0.001 }), index > 0 else { return nil }
+        return index
+    }
+
+    /// The paragraph panel's «Новая строка»: the caption's second line starts with the word at the playhead; with a
+    /// break already set by hand, it is taken away (the lines are split automatically again).
+    func toggleLineBreakAtPlayhead(_ id: Cue.ID) {
+        guard let i = cues.firstIndex(where: { $0.id == id }) else { return }
+        if hasLineBreak(id) {
+            var words = timedWords(of: cues[i])
+            pushHistory()
+            for k in words.indices { words[k].br = nil }
+            cues[i].words = words
+        } else if let index = lineBreakWord(id) {
+            toggleLineBreak(id, word: index)
+        }
+    }
+
     func isAccent(_ id: Cue.ID, word index: Int) -> Bool {
         guard let cue = cues.first(where: { $0.id == id }) else { return false }
         let words = timedWords(of: cue)

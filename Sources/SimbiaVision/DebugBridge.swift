@@ -186,6 +186,14 @@ import SimbiaCore
         case "style":
             guard parts.count > 1 else { return "style?" }
             job.applyCaptionStyle(parts[1]); return "style \(parts[1]): \(job.cues.count) captions"
+        case "drawer":                         // drawer captions|shots|…|off: the settings under a track
+            let lane = Lane.allCases.first { "\($0)" == words[safe: 1] }
+            job.focus = .caption; job.openDrawer(lane); return "drawer \(lane.map { "\($0)" } ?? "closed")"
+        case "linebreak":                      // the paragraph panel's «Новая строка» on the caption under the playhead
+            guard let cue = job.cues.first(where: { job.currentTime >= $0.start && job.currentTime < $0.end }) else { return "no caption here" }
+            let word = job.lineBreakWord(cue.id).map { job.timedWords(of: cue)[$0].text } ?? "-"
+            job.toggleLineBreakAtPlayhead(cue.id)
+            return "caption \"\(cue.text)\", word \(word), break \(job.hasLineBreak(cue.id))"
         case "tab":
             guard parts.count > 1, let tab = LibraryTab(rawValue: parts[1]) else { return "tab?" }
             job.libraryTab = tab; return "tab \(tab.rawValue)"
