@@ -337,6 +337,43 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ColourLook.self, from: Data(#"{"grain": 0.5}"#.utf8)).soften, 0)
     }
 
+    /// A filter over a stretch carries what the overall filter has; an overall preset lands on its own sliders and its look.
+    func testFilterOverAStretchHasTheOverallSettings() throws {
+        let json = #"{"filters": [{"id": "f1", "start": 1, "duration": 2, "look": {"on": true, "brightness": 0, "contrast": 0, "saturation": 1, "warmth": 0, "split": 0, "fade": 0, "vignette": 0, "grain": 0.4, "motionBlur": 0.5, "cutBlur": false}}, {"id": "f2", "start": 4, "duration": 1}]}"#
+        let project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        XCTAssertEqual(project.filters[0].look?.grain, 0.4)
+        XCTAssertNil(project.filters[1].look)
+        XCTAssertTrue(project.wantsPreviousFrame)
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(back.filters, project.filters)
+        XCTAssertFalse(String(data: try JSONEncoder().encode(project.filters[1]), encoding: .utf8)!.contains("look"))
+        // the filter's own motion blur, unless the overall filter has one
+        XCTAssertEqual(Colour.motion(grade: nil, filters: [project.filters[0]], look: nil)?.shutter, 0.5)
+        var overall = ColourLook(); overall.motionBlur = 0.25
+        XCTAssertEqual(Colour.motion(grade: nil, filters: [project.filters[0]], look: overall)?.shutter, 0.25)
+        XCTAssertNil(Colour.motion(grade: nil, filters: [project.filters[1]], look: nil))
+        var clip = project.filters[1]
+        clip.take(.film)
+        XCTAssertEqual(clip.grade.exposure, 0.035); XCTAssertEqual(clip.grade.saturation, 1.11)
+        XCTAssertEqual(clip.look?.soften, 1.1); XCTAssertEqual(clip.look?.contrast, -0.2); XCTAssertEqual(clip.look?.saturation, 1)
+        clip.take(.neutral)
+        XCTAssertNil(clip.look)
+        // the picture changes under the filter's look
+        let size = CGSize(width: 108, height: 192)
+        let grey = CIImage(color: CIColor(red: 0.5, green: 0.4, blue: 0.3)).cropped(to: CGRect(origin: .zero, size: size))
+        var faded = FilterClip(id: "f", start: 0, duration: 1); var l = ColourLook.neutral; l.fade = 1; faded.look = l
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        func red(_ image: CIImage) -> UInt8 {
+            var px = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 50, y: 90, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return px[0]
+        }
+        let plain = red(Colour.apply(grey, grade: nil, filters: [FilterClip(id: "n", start: 0, duration: 1)], look: nil, size: size, frame: 0, cube: { $0.cube() }))
+        let lifted = red(Colour.apply(grey, grade: nil, filters: [faded], look: nil, size: size, frame: 0, cube: { $0.cube() }))
+        XCTAssertEqual(Int(plain), 128, accuracy: 2)
+        XCTAssertGreaterThan(Int(lifted), Int(plain) + 5)
+    }
+
     /// «Перенос по запятой»: a caption too long for one line breaks after its comma; one that fits stays whole.
     func testTwoLineStyleBreaksAtAComma() throws {
         let style = try XCTUnwrap(CaptionStyle(id: "s7"))

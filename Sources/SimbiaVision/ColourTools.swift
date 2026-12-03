@@ -96,9 +96,27 @@ extension Job {
         change(&p.filters[i])
         p.filters[i].start = max(0, p.filters[i].start)
         p.filters[i].duration = max(0.2, p.filters[i].duration)
+        if var l = p.filters[i].look { l.on = true; p.filters[i].look = l == .neutral ? nil : l }
         p.filters.sort { $0.start < $1.start }
         project = p
         pushColour()
+    }
+
+    /// What the overall filter has and a filter's own sliders don't (curve, toning, vignette, grain, softness, motion blur).
+    func updateFilterLook(_ id: String, undoable: Bool = true, _ change: (inout ColourLook) -> Void) {
+        updateFilter(id, undoable: undoable) { f in
+            var l = f.look ?? .neutral
+            change(&l)
+            f.look = l
+        }
+    }
+
+    /// The filter's sliders back to zero; its lipstick, place and name stay.
+    func resetFilter(_ id: String) {
+        updateFilter(id) { f in
+            f.grade.exposure = 0; f.grade.contrast = 1; f.grade.saturation = 1; f.grade.warmth = 0; f.grade.tint = 0
+            f.look = nil
+        }
     }
 
     func deleteFilter(_ id: String) {
@@ -344,13 +362,17 @@ private struct LookSettings: View {
     private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))" }
 }
 
-/// A filter over a stretch: on/off, name, its adjustments, delete.
+/// A filter over a stretch: on/off, name, everything the overall filter has (over this stretch only), lipstick, delete.
 private struct FilterSettings: View {
     @ObservedObject var job: Job
     let clip: FilterClip
 
+    private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))" }
+    private func look(_ change: @escaping (inout ColourLook) -> Void) { job.updateFilterLook(clip.id, undoable: false, change) }
+
     var body: some View {
         let g = clip.grade
+        let l = clip.look ?? .neutral
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text((clip.label ?? job.t("Фильтр", "Filter", "Filtre")) + " · \(clock(clip.start)) – \(clock(clip.end))")
@@ -378,8 +400,52 @@ private struct FilterSettings: View {
                 GridRow {
                     ColourSlider(job: job, label: job.t("Оттенок", "Tint", "Teinte"), value: g.tint, range: -1...1, neutral: 0,
                                  text: signed(g.tint)) { v in job.updateFilter(clip.id, undoable: false) { $0.grade.tint = v } }
-                    Pill(job.t("Удалить фильтр · ⌫", "Delete filter · ⌫", "Supprimer le filtre · ⌫"), icon: "trash", destructive: true) { job.deleteFilter(clip.id) }
+                    ColourSlider(job: job, label: job.t("Контраст · кривая", "Contrast · curve", "Contraste · courbe"), value: l.contrast, range: -1...1, neutral: 0,
+                                 text: percent(l.contrast)) { v in look { $0.contrast = v } }
+                        .help(job.t("Как в общем фильтре: вправо — S-кривая, влево — картинка ровно мягче", "As in the overall filter: right is an S-curve, left flattens the picture evenly",
+                                    "Comme dans le filtre général : à droite une courbe en S, à gauche l’image s’adoucit uniformément"))
                 }
+                GridRow {
+                    ColourSlider(job: job, label: job.t("Бирюзовые тени · тёплые света", "Teal shadows · warm highlights", "Ombres bleu canard · hautes lumières chaudes"), value: l.split,
+                                 range: 0...1, neutral: 0, text: percent(l.split)) { v in look { $0.split = v } }
+                    ColourSlider(job: job, label: job.t("Мягкий чёрный", "Lifted blacks", "Noirs relevés"), value: l.fade, range: 0...1, neutral: 0,
+                                 text: percent(l.fade)) { v in look { $0.fade = v } }
+                }
+                GridRow {
+                    ColourSlider(job: job, label: job.t("Виньетка", "Vignette", "Vignettage"), value: l.vignette, range: 0...1, neutral: 0,
+                                 text: percent(l.vignette)) { v in look { $0.vignette = v } }
+                    ColourSlider(job: job, label: job.t("Зерно", "Grain"), value: l.grain, range: 0...1, neutral: 0,
+                                 text: percent(l.grain)) { v in look { $0.grain = v } }
+                }
+                GridRow {
+                    ColourSlider(job: job, label: job.t("Хроматические аберрации", "Chromatic aberration", "Aberration chromatique"), value: l.chromatic,
+                                 range: 0...1, neutral: 0, text: percent(l.chromatic)) { v in look { $0.chromatic = v } }
+                    ColourSlider(job: job, label: job.t("Мягкость", "Softness", "Douceur"), value: l.soften, range: 0...3, neutral: 0,
+                                 text: String(format: "%.1f", l.soften)) { v in look { $0.soften = v } }
+                        .help(job.t("Лёгкое размытие картинки под этим фильтром: снимает цифровую резкость сгенерированных клипов. Субтитры и заголовки остаются чёткими",
+                                    "A light blur over the picture under this filter: takes the digital sharpness off generated clips. Captions and titles stay sharp",
+                                    "Un léger flou sur l’image sous ce filtre : enlève la netteté numérique des clips générés. Sous-titres et titres restent nets"))
+                }
+                GridRow {
+                    ColourSlider(job: job, label: job.t("Размытие движения · затвор", "Motion blur · shutter", "Flou de mouvement · obturateur"), value: l.motionBlur, range: 0...1,
+                                 neutral: 0, text: "\(Int((l.motionBlur * 360).rounded()))°") { v in look { $0.motionBlur = v } }
+                        .help(job.t("Только под этим фильтром. Если размытие движения включено в общем фильтре, действует общее. Включение и выключение пересобирает превью",
+                                    "Under this filter only. When the overall filter has motion blur on, the overall one is used. Switching it on or off rebuilds the preview",
+                                    "Sous ce filtre seulement. Si le filtre général a du flou de mouvement, c’est lui qui s’applique. L’activer ou le couper reconstruit l’aperçu"))
+                    HStack {
+                        FieldLabel(job.t("Размытие на склейках", "Blur across cuts", "Flou sur les coupes"))
+                        Spacer()
+                        Switch(isOn: l.cutBlur) { job.updateFilterLook(clip.id) { $0.cutBlur.toggle() } }
+                    }
+                    .disabled(l.motionBlur <= 0.001)
+                    .opacity(l.motionBlur <= 0.001 ? 0.45 : 1)
+                }
+            }
+            PillGrid {
+                Pill(job.t("По умолчанию", "Defaults", "Par défaut"), icon: "arrow.counterclockwise") { job.resetFilter(clip.id) }
+                    .help(job.t("Все ползунки фильтра в ноль; помада, место и название остаются", "Every slider of the filter back to zero; lipstick, place and name stay",
+                                "Tous les curseurs du filtre à zéro ; rouge à lèvres, place et nom restent"))
+                Pill(job.t("Удалить фильтр · ⌫", "Delete filter · ⌫", "Supprimer le filtre · ⌫"), icon: "trash", destructive: true) { job.deleteFilter(clip.id) }
             }
             LipControls(job: job, grade: g) { change in job.updateFilter(clip.id, undoable: false) { change(&$0.grade) } }
         }

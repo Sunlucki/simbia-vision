@@ -34,7 +34,7 @@ public final class RenderContext: @unchecked Sendable {
     private var cutouts: [String: Cutout]
     private var look: ColourLook?
     private var filters: [FilterClip]
-    private var cubeCache: (look: ColourLook, data: Data)?
+    private var cubeCache: [(look: ColourLook, data: Data)] = []
     /// Shots in time order, and how each one's picture moves at its end / its start (for the blur across cuts).
     let ordered: [Shot]
     /// Cuts with a transition (by the shot before them): no blur carried across those.
@@ -91,7 +91,10 @@ public final class RenderContext: @unchecked Sendable {
             guard Self.edges.count > mine.count + 48 else { return }
             for key in Self.edges.keys where !mine.contains(key) { Self.edges.removeValue(forKey: key) }
         }
-        guard let look = lock.withLock({ self.look }), look.on, look.motionBlur > 0.001, look.cutBlur else { return }
+        let (look, filters) = lock.withLock { (self.look, self.filters) }
+        let overall = look.map { $0.on && $0.motionBlur > 0.001 } ?? false
+        guard overall ? look?.cutBlur ?? false
+                      : filters.contains(where: { $0.grade.on && ($0.look?.motionBlur ?? 0) > 0.001 && $0.look?.cutBlur ?? false }) else { return }
         var todo: [(Shot, Bool)] = []
         for (i, shot) in ordered.enumerated() {
             if i + 1 < ordered.count, !transitionAfter.contains(shot.id) { todo.append((shot, true)); todo.append((ordered[i + 1], false)) }
@@ -243,10 +246,11 @@ public final class RenderContext: @unchecked Sendable {
     /// The look's lookup table, built once per look.
     func cube(_ look: ColourLook) -> Data {
         lock.lock()
-        if let cached = cubeCache, cached.look == look { lock.unlock(); return cached.data }
+        if let cached = cubeCache.first(where: { $0.look == look }) { lock.unlock(); return cached.data }
         lock.unlock()
         let data = look.cube()
-        lock.lock(); cubeCache = (look, data); lock.unlock()
+        // the overall filter's and each filter's over a stretch: a few at a time
+        lock.lock(); cubeCache.append((look, data)); if cubeCache.count > 6 { cubeCache.removeFirst() }; lock.unlock()
         return data
     }
 
@@ -502,7 +506,8 @@ enum Frame {
 
         let colour = context.colour(shot.id, at: t)
         // motion blur: how every pixel moved since the source frame before, blurred along that motion
-        if let previous, let look = colour.look, look.on, look.motionBlur > 0.001, colour.grade?.on ?? true {
+        let motion = Colour.motion(grade: colour.grade, filters: colour.filters, look: colour.look)
+        if let previous, let motion {
             let kb = ((t - instruction.step - shot.start) * context.project.canvas.fps).rounded()
             let before = framing(frames > 1 ? min(1, max(0, kb / (frames - 1))) : 0, at: t - instruction.step)
             let earlier = mirrored(fill(lipped(Rotation.apply(oriented(CIImage(cvPixelBuffer: previous, options: [.colorSpace: NSNull()]), instruction.orientation),
@@ -513,11 +518,11 @@ enum Frame {
             let later = next.map { mirrored(fill(lipped(Rotation.apply(oriented(CIImage(cvPixelBuffer: $0, options: [.colorSpace: NSNull()]), instruction.orientation),
                                                                        degrees: shot.rotation, aspect: size.width / size.height), t + instruction.step),
                                                  size: size, zoom: after.zoom, pan: after.pan), shot, size) }
-            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: look.motionBlur, fine: context.drawsOverlay)
+            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: motion.shutter, fine: context.drawsOverlay)
         }
         // across the cut: the smear of a shot that ended moving fast fades out over the next one's first frames,
         // and a shot that starts with a whip builds its smear up over the last frames before it
-        if !inTransition, let look = colour.look, look.on, look.motionBlur > 0.001, look.cutBlur, colour.grade?.on ?? true,
+        if !inTransition, let motion, motion.cuts,
            let i = context.ordered.firstIndex(where: { $0.id == shot.id }) {
             let fps = context.project.canvas.fps
             let since = (t - shot.start) * fps, until = (shot.end - t) * fps
@@ -529,7 +534,7 @@ enum Frame {
                 edge = context.edgeMotion(context.ordered[i + 1], exit: false); w = pow(1 - until / 3, 1.5) * context.ordered[i + 1].speed
             }
             if let edge, w > 0.02 {
-                image = MotionBlur.apply(image, flow: edge.flow, scale: edge.scale * look.motionBlur * w, size: size)
+                image = MotionBlur.apply(image, flow: edge.flow, scale: edge.scale * motion.shutter * w, size: size)
             }
         }
         image = Colour.apply(image, grade: colour.grade, filters: colour.filters, look: colour.look, size: size,

@@ -512,6 +512,15 @@ import SimbiaCore
             guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "no image" }
             do { try png.write(to: URL(fileURLWithPath: words[2...].joined(separator: " "))); return "wrote" } catch { return error.localizedDescription }
+        case "filterpanel":                    // filterpanel <path>: the Filters panel (the picked filter's or the overall one's), drawn off screen
+            guard words.count > 1 else { return "filterpanel <path>" }
+            let view: AnyView = AnyView(FiltersPanel(job: job).padding(16).frame(width: 760)
+                .background(Color(white: 0.12)).environment(\.colorScheme, .dark))
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return "no image" }
+            do { try png.write(to: URL(fileURLWithPath: words[1...].joined(separator: " "))); return "wrote" } catch { return error.localizedDescription }
         case "layercutout":                    // layercutout <#> <path>: the overlay video window's place part, drawn off screen
             guard words.count > 2, let k = Int(words[1]), job.layers.indices.contains(k) else { return "layercutout <#> <path>" }
             let view: AnyView = AnyView(LayerCutout(job: job, shot: job.layers[k]).padding(16).frame(width: 520)
@@ -637,7 +646,16 @@ import SimbiaCore
                     job.updateFilter(list[k].id) { f in
                         switch words[safe: 3] {
                         case "exposure": f.grade.exposure = v; case "contrast": f.grade.contrast = v; case "saturation": f.grade.saturation = v
-                        case "warmth": f.grade.warmth = v; default: f.grade.tint = v
+                        case "warmth": f.grade.warmth = v; case "tint": f.grade.tint = v
+                        case "film": f.take(.film)
+                        default:                   // curve | split | fade | vignette | grain | chromatic | soften | motion
+                            var l = f.look ?? .neutral
+                            switch words[safe: 3] {
+                            case "curve": l.contrast = v; case "split": l.split = v; case "fade": l.fade = v; case "vignette": l.vignette = v
+                            case "grain": l.grain = v; case "chromatic": l.chromatic = v; case "soften": l.soften = v; case "motion": l.motionBlur = v
+                            default: break
+                            }
+                            f.look = l
                         }
                     }
                 }

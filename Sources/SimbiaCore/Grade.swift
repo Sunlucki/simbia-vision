@@ -125,6 +125,19 @@ public struct ColourLook: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// Nothing changed: what a filter over a stretch starts from (the overall filter starts from `ColourLook()`).
+    public static let neutral: ColourLook = {
+        var l = ColourLook()
+        l.brightness = 0; l.contrast = 0; l.saturation = 1; l.warmth = 0; l.tint = 0; l.split = 0; l.fade = 0
+        l.vignette = 0; l.grain = 0; l.motionBlur = 0; l.chromatic = 0; l.cutBlur = false; l.soften = 0
+        return l
+    }()
+
+    /// The curve and the colour of the lookup table change nothing (the table can be skipped).
+    var cubeIsNeutral: Bool {
+        brightness == 0 && contrast == 0 && saturation == 1 && warmth == 0 && tint == 0 && split == 0 && fade == 0
+    }
+
     /// «Плёнка · как Seedance»: generated footage (MAGI-2) made to sit like film — a light blur over the digital
     /// sharpness, contrast −7 %, saturation −4 %, mid tones a touch lighter, fine grain; nothing else of the look. In a
     /// project's JSON `"look": "film"` stands for it.
@@ -206,7 +219,9 @@ public struct ColourLook: Codable, Equatable, Sendable {
                 .cropped(to: CGRect(origin: .zero, size: size))
         }
         out = Self.aberrated(out, size: size, amount: chromatic)
-            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": Self.cubeSize, "inputCubeData": cube])
+        if !cubeIsNeutral {
+            out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": Self.cubeSize, "inputCubeData": cube])
+        }
         if vignette > 0.001 {
             out = out.applyingFilter("CIVignetteEffect", parameters: [
                 kCIInputCenterKey: CIVector(x: size.width / 2, y: size.height / 2),
@@ -292,6 +307,10 @@ public struct FilterClip: Codable, Equatable, Identifiable, Sendable {
     public var label: String?
     /// on + exposure / contrast / saturation / warmth / tint (no match).
     public var grade = Grade()
+    /// Everything else the overall filter has, over this stretch only: the curve (`contrast`), `split`, `fade`,
+    /// `vignette`, `grain`, `chromatic`, `soften`, `motionBlur` and `cutBlur` (its `on` is not read: `grade.on`
+    /// switches the whole filter). nil = none. Laid over the filter's own adjustments, under the overall filter.
+    public var look: ColourLook?
 
     public var end: Double { start + duration }
 
@@ -306,6 +325,17 @@ public struct FilterClip: Codable, Equatable, Identifiable, Sendable {
         duration = try c.value(.duration, 1.0)
         label = try c.decodeIfPresent(String.self, forKey: .label)
         grade = try c.value(.grade, Grade())
+        look = try c.decodeIfPresent(ColourLook.self, forKey: .look)
+    }
+
+    /// An overall filter's settings as this filter's: brightness, saturation, warmth and tint go to its own sliders
+    /// (the same sliders the filter always had), the rest stays a look. Its lipstick stays.
+    public mutating func take(_ preset: ColourLook) {
+        grade.exposure = preset.brightness; grade.contrast = 1; grade.saturation = preset.saturation
+        grade.warmth = preset.warmth; grade.tint = preset.tint
+        var l = preset
+        l.on = true; l.brightness = 0; l.saturation = 1; l.warmth = 0; l.tint = 0
+        look = l == .neutral ? nil : l
     }
 }
 
@@ -316,9 +346,22 @@ enum Colour {
         if let grade, !grade.on { return image }
         var out = image
         if let grade { out = grade.applied(to: out) }
-        for filter in filters where filter.grade.on { out = filter.grade.applied(to: out) }
+        for filter in filters where filter.grade.on {
+            out = filter.grade.applied(to: out)
+            if let own = filter.look { out = own.applied(to: out, size: size, frame: frame, cube: own.cubeIsNeutral ? Data() : cube(own)) }
+        }
         if let look, look.on { out = look.applied(to: out, size: size, frame: frame, cube: cube(look)) }
         return out
+    }
+
+    /// The motion blur at this moment: the overall filter's, or — when it has none — the strongest of the filters over
+    /// the moment. nil = none.
+    static func motion(grade: Grade?, filters: [FilterClip], look: ColourLook?) -> (shutter: Double, cuts: Bool)? {
+        guard grade?.on ?? true else { return nil }
+        if let look, look.on, look.motionBlur > 0.001 { return (look.motionBlur, look.cutBlur) }
+        let own = filters.filter { $0.grade.on }.compactMap(\.look).filter { $0.motionBlur > 0.001 }
+        guard let shutter = own.map(\.motionBlur).max() else { return nil }
+        return (shutter, own.contains { $0.cutBlur })
     }
 }
 
