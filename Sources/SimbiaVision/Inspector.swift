@@ -19,7 +19,7 @@ struct WordTools: View {
         if let cue = job.cues.first(where: { $0.id == cueID }), job.timedWords(of: cue).indices.contains(index) {
             tools(cue, job.timedWords(of: cue))
                 .padding(16)
-                .frame(width: 440, alignment: .leading)
+                .frame(width: 544, alignment: .leading)          // five tools in a row: accent, break, paragraph, line, delete
         }
     }
 
@@ -31,6 +31,7 @@ struct WordTools: View {
         let k = ordered.firstIndex { $0.id == cue.id } ?? 0
         let opensParagraph = index == 0 && starts.indices.contains(k) && starts[k]
         let first = index == 0 && k == 0
+        let opensLine = index > 0 && words[index - 1].br == true
 
         VStack(alignment: .leading, spacing: 12) {
             Heading(kicker: job.t("СЛОВО \(index + 1) ИЗ \(words.count)", "WORD \(index + 1) OF \(words.count)", "MOT \(index + 1) SUR \(words.count)"),
@@ -55,6 +56,15 @@ struct WordTools: View {
                 .disabled(first)
                 .help(opensParagraph ? job.t("Соединить абзац с предыдущим", "Join the paragraph with the previous one", "Joindre le paragraphe au précédent")
                                      : job.t("С этого слова начнётся новый абзац", "A new paragraph starts with this word", "Un nouveau paragraphe commence à ce mot"))
+                ToolButton(symbol: "return", title: opensLine ? job.t("Без строки", "No new line", "Sans ligne") : job.t("Строка", "New line", "Ligne"),
+                           active: opensLine) {
+                    job.toggleLineBreak(cue.id, word: index); close()
+                }
+                .disabled(index == 0)
+                .help(opensLine ? job.t("Убрать перенос: строки снова делит программа", "Remove the break: the lines are split automatically again", "Retirer le retour : les lignes sont de nouveau coupées automatiquement")
+                                : job.t("С этого слова начнётся вторая строка того же субтитра (двухстрочные стили и Film)",
+                                        "The same caption's second line starts with this word (two-line styles and Film)",
+                                        "La deuxième ligne du même sous-titre commence à ce mot (styles sur deux lignes et Film)"))
                 ToolButton(symbol: "trash", title: job.t("Удалить", "Delete", "Supprimer"), destructive: true) {
                     job.updateWord(cue.id, word: index, to: ""); close()
                 }

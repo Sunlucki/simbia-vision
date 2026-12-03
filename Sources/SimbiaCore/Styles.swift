@@ -60,11 +60,13 @@ public struct CaptionOptions: Equatable, Sendable {
     /// One size for every caption of the video (`CaptionTrack.sameSize`, worked out by the renderer); nil = each caption
     /// fits its own width, a short one bigger. Film subtitles have their own fixed size anyway.
     public var fixedSize: Double?
+    /// Two-line styles break a caption too long for one line after a comma, when both lines fit (`CaptionTrack.commaBreaks`).
+    public var commaBreaks = false
 
     public init(uppercase: Bool = false, italic: Bool = false, accents: Bool = true, entrance: CaptionEntrance = .pop, lineSpacing: Double = 1,
-                textSize: Double = 1) {
+                textSize: Double = 1, commaBreaks: Bool = false) {
         self.uppercase = uppercase; self.italic = italic; self.accents = accents; self.entrance = entrance; self.lineSpacing = lineSpacing
-        self.textSize = textSize
+        self.textSize = textSize; self.commaBreaks = commaBreaks
     }
 
     /// What the words' pictures depend on (the entrance only moves them).

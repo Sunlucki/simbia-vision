@@ -102,7 +102,7 @@ enum CaptionPainter {
             made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing, size: filmSize * options.textSize)
         } else if style.twoLine {
             made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing, fixed: options.fixedSize,
-                            scale: options.textSize)
+                            scale: options.textSize, commas: options.commaBreaks)
         } else {
             // fit(): natural width at the base size (offsetWidth is whole px), then scale to 80% of the frame
             let nat = words.reduce(0.0) { $0 + (boxWidth($1.text, setting(look, accent: $1.accent), size: base, italic: italic) * (1 + spread)).rounded() }
@@ -188,15 +188,20 @@ enum CaptionPainter {
     nonisolated(unsafe) private static var sizes: [String: Double] = [:]
     private static let sizeLock = NSLock()
 
-    /// Two lines: where the editor broke it (a word's `br`), else the break that makes the longer line shortest; one
-    /// size for both — the caption's own, or `fixed` when every caption is to be the same size.
+    /// Two lines at most: where the editor broke it (a word's `br`); else the caption stays on one line while it fits
+    /// and only what does not fit goes down to the second — the first line filled, the sentence not halved (Bogdan,
+    /// 03.12.2026: «только переносились на новую строчку когда текста много а не просто делили его по полам»). One
+    /// size for both — the caption's own (the size at which its two lines fit, as before), or `fixed` when every
+    /// caption is to be the same size; should the second line not fit even then, the break that makes the longer
+    /// line shortest, as before. `commas`: see inside.
     private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1,
-                                 fixed: Double? = nil, scale: Double = 1) -> Layout {
+                                 fixed: Double? = nil, scale: Double = 1, commas: Bool = false) -> Layout {
         func width(_ ws: ArraySlice<ChunkWord>, _ size: Double) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, setting(look, accent: $1.accent), size: size, italic: italic) * (1 + spread) } + gap(look) * size * Double(max(0, ws.count - 1))
         }
         var best = (k: words.count, widest: Double.infinity)
-        if let k = words.dropLast().firstIndex(where: { $0.br == true }) {          // the editor's own break
+        let editorBreak = words.dropLast().firstIndex(where: { $0.br == true })
+        if let k = editorBreak {                                                    // the editor's own break
             best = (k + 1, max(width(words[...k], base).rounded(), width(words[(k + 1)...], base).rounded()))
         } else if words.count > 1 {
             for k in 1..<words.count {
@@ -207,7 +212,20 @@ enum CaptionPainter {
             best = (1, width(words[...], base).rounded())
         }
         let size = fixed ?? (best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base) * scale
-        let lines = words.count > 1 ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
+        // at that size, as many words on the first line as fit and the rest on the second (none left: one line)
+        if editorBreak == nil, words.count > 1 {
+            var k = 1
+            while k < words.count, width(words[...k], size) <= room + 0.5 { k += 1 }
+            if k == words.count || width(words[k...], size) <= room + 0.5 { best.k = k }
+            // `commas`: a caption that needs two lines breaks after a comma (or a full stop) — the last one that leaves
+            // both lines fitting — instead of wherever the first line fills up
+            if commas, width(words[...], size) > room + 0.5,
+               let at = (1..<words.count).last(where: { k in
+                   (words[k - 1].text.last.map { ",;:—–.!?".contains($0) } ?? false)
+                       && width(words[..<k], size) <= room + 0.5 && width(words[k...], size) <= room + 0.5
+               }) { best.k = at }
+        }
+        let lines = words.count > 1 && best.k < words.count ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
         var top = 1920 * 0.66
         var out: [Word] = []
         for line in lines where !line.isEmpty {

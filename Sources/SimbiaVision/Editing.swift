@@ -75,6 +75,20 @@ extension Job {
         if index > 0 { splitCaption(id, beforeWord: index) } else { mergeWithPrevious(id) }
     }
 
+    /// A new line before the word, inside the same caption (two-line styles and film subtitles; `ChunkWord.br` on the
+    /// word before it) — or, when the line already starts there, back to the automatic break. One break per caption:
+    /// setting it moves any other.
+    func toggleLineBreak(_ id: Cue.ID, word index: Int) {
+        guard let i = cues.firstIndex(where: { $0.id == id }) else { return }
+        var words = timedWords(of: cues[i])
+        guard index > 0, words.indices.contains(index) else { return }
+        pushHistory()
+        let on = words[index - 1].br != true
+        for k in words.indices { words[k].br = nil }
+        if on { words[index - 1].br = true }
+        cues[i].words = words
+    }
+
     func isAccent(_ id: Cue.ID, word index: Int) -> Bool {
         guard let cue = cues.first(where: { $0.id == id }) else { return false }
         let words = timedWords(of: cue)

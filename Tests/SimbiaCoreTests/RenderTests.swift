@@ -75,6 +75,34 @@ final class RenderTests: XCTestCase {
         XCTAssertLessThan(CaptionPainter.fitSize(longer, style: style, options: options), laid)  // other words, another fit
     }
 
+    /// Two-line styles: a caption stays on one line while it fits and only what does not fit goes down — the first
+    /// line filled, the sentence not halved (Bogdan 03.12.2026).
+    func testTwoLineStyleWrapsOnlyWhatDoesNotFit() throws {
+        let style = try XCTUnwrap(CaptionStyle(id: "s7"))
+        let short = try chunk(["Another", "box?"])
+        let medium = try chunk(["You", "got", "all", "that", "in", "two", "boxes", "and", "her", "divorce?"])
+        // the longest caption sets the one size for all («same size»): its own two lines fill the room either way
+        let long = try chunk(["If", "your", "husband", "is", "going", "to", "notice", "somebody's", "smile,", "you", "make", "it", "yours."])
+        var options = CaptionOptions(uppercase: true)
+        options.fixedSize = CaptionPainter.uniformSize([short, medium, long], style: style, options: options)
+        func lines(_ l: CaptionPainter.Layout) -> [[String]] {
+            var out: [(Double, [String])] = []
+            for w in l.words {
+                if let i = out.firstIndex(where: { abs($0.0 - w.baseline) < 0.5 }) { out[i].1.append(w.text) } else { out.append((w.baseline, [w.text])) }
+            }
+            return out.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        XCTAssertEqual(lines(CaptionPainter.layout(short, style: style, options: options)).count, 1)
+        let both = lines(CaptionPainter.layout(medium, style: style, options: options))
+        XCTAssertEqual(both.count, 2, "\(both)")
+        XCTAssertGreaterThan(both[0].count, both[1].count + 2, "\(both)")           // the first line filled, not half
+        XCTAssertEqual(lines(CaptionPainter.layout(long, style: style, options: options)).count, 2)
+        // the editor's own break still wins
+        var broken = medium
+        broken.words[3].br = true
+        XCTAssertEqual(lines(CaptionPainter.layout(broken, style: style, options: options)).first?.count, 4)
+    }
+
     func testEntranceOfADesignedStyle() throws {
         let c = try chunk(["Go", "ahead."])
         let style = try XCTUnwrap(CaptionStyle(id: "s7"))
@@ -307,6 +335,37 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(back.look, .film)
         XCTAssertThrowsError(try JSONDecoder().decode(Project.self, from: Data(#"{"look": "noir"}"#.utf8)))
         XCTAssertEqual(try JSONDecoder().decode(ColourLook.self, from: Data(#"{"grain": 0.5}"#.utf8)).soften, 0)
+    }
+
+    /// «Перенос по запятой»: a caption too long for one line breaks after its comma; one that fits stays whole.
+    func testTwoLineStyleBreaksAtAComma() throws {
+        let style = try XCTUnwrap(CaptionStyle(id: "s7"))
+        let long = try chunk(["Too", "dark,", "too", "loud,", "like", "I", "was", "trying", "so", "hard."])
+        let short = try chunk(["Oh", "my", "goodness,", "hi!"])
+        let widest = try chunk(["If", "your", "husband", "is", "going", "to", "notice", "somebody's", "smile,", "you", "make", "it", "yours."])
+        var options = CaptionOptions(uppercase: true)
+        options.fixedSize = CaptionPainter.uniformSize([long, short, widest], style: style, options: options)
+        func lines(_ l: CaptionPainter.Layout) -> [[String]] {
+            var out: [(Double, [String])] = []
+            for w in l.words {
+                if let i = out.firstIndex(where: { abs($0.0 - w.baseline) < 0.5 }) { out[i].1.append(w.text) } else { out.append((w.baseline, [w.text])) }
+            }
+            return out.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        let greedy = lines(CaptionPainter.layout(long, style: style, options: options))
+        XCTAssertEqual(greedy.count, 2, "\(greedy)")
+        XCTAssertNotEqual(greedy[0].last?.last, ",", "\(greedy)")
+        options.commaBreaks = true
+        let broken = lines(CaptionPainter.layout(long, style: style, options: options))
+        XCTAssertEqual(broken.count, 2, "\(broken)")
+        XCTAssertEqual(broken[0].last?.last, ",", "\(broken)")
+        XCTAssertGreaterThan(broken[0].count, 2, "\(broken)")                       // the last comma that fits, not the first
+        XCTAssertEqual(lines(CaptionPainter.layout(short, style: style, options: options)).count, 1)
+        // written only when set
+        var track = CaptionTrack()
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(track), as: UTF8.self).contains("commaBreaks"))
+        track.commaBreaks = true
+        XCTAssertTrue(try JSONDecoder().decode(CaptionTrack.self, from: JSONEncoder().encode(track)).commaBreaks)
     }
 
     func testAdOfAProjectNamedWithARange() throws {

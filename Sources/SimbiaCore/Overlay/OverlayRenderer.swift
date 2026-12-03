@@ -218,11 +218,11 @@ public final class OverlayRenderer {
     func layout(_ chunk: Chunk, _ style: CaptionStyle) -> CaptionPainter.Layout {
         // the hand-made line break changes the picture too
         let words = chunk.words.map { ($0.accent ? "A" : "a") + $0.text + ($0.br == true ? "\n" : "") }.joined(separator: "\u{1F}")
-        let key = "\(options.entrance.rawValue)|\(options.lineSpacing)|\(options.textSize)|\(options.fixedSize ?? 0)|\(chunk.start)|" + chunk.words.map { "\($0.start)" }.joined(separator: ",") + "|" + words
+        let key = "\(options.entrance.rawValue)|\(options.lineSpacing)|\(options.textSize)|\(options.fixedSize ?? 0)|\(options.commaBreaks)|\(chunk.start)|" + chunk.words.map { "\($0.start)" }.joined(separator: ",") + "|" + words
         lock.lock(); defer { lock.unlock() }
         if let l = layouts[key] { return l }
         var l = CaptionPainter.layout(chunk, style: style, options: options)
-        l.key = style.id + "|" + options.look + "|\(options.fixedSize ?? 0)|\(options.textSize)|" + words
+        l.key = style.id + "|" + options.look + "|\(options.fixedSize ?? 0)|\(options.textSize)|\(options.commaBreaks)|" + words
         layouts[key] = l
         return l
     }

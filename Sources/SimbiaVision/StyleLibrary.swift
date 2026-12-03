@@ -198,6 +198,12 @@ struct StyleLibrary: View {
                                     "Every caption the same size, the one the longest line fits at; off: short ones bigger",
                                     "Tous les sous-titres de la même taille, celle où la ligne la plus longue tient ; désactivé : les courts plus grands"))
                 }
+                if CaptionStyle(id: job.captionStyle)?.twoLine == true {
+                    option(job.t("Перенос по запятой", "Break at commas", "Retour aux virgules"), on: track.commaBreaks) { job.setCaptions { $0.commaBreaks.toggle() } }
+                        .help(job.t("Когда субтитр не влезает в строку, перенос ставится после запятой (или точки), если обе строки помещаются",
+                                    "When a caption does not fit on one line, it breaks after a comma (or a full stop) if both lines fit",
+                                    "Quand un sous-titre ne tient pas sur une ligne, le retour se fait après une virgule (ou un point) si les deux lignes tiennent"))
+                }
             }
             Spacer(minLength: 0)
         }

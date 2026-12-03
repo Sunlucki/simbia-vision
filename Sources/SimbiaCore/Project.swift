@@ -745,8 +745,11 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
     public var textSize = 1.0
     /// Every caption the same size — the size the widest of them fits at — instead of each its own (short ones bigger).
     public var sameSize = false
+    /// Two-line styles: a caption too long for one line breaks after a comma (or a full stop) when both lines fit that
+    /// way, instead of wherever the first line fills up.
+    public var commaBreaks = false
 
-    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing, textSize, sameSize }
+    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing, textSize, sameSize, commaBreaks }
 
     public init() {}
     public init(from decoder: Decoder) throws {
@@ -761,6 +764,7 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         lineSpacing = try c.value(.lineSpacing, 1.0)
         textSize = try c.value(.textSize, 1.0)
         sameSize = try c.value(.sameSize, false)
+        commaBreaks = try c.value(.commaBreaks, false)
         Project.fillIDs(&chunks, "c")
     }
 
@@ -777,11 +781,12 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         if lineSpacing != 1 { try c.encode(lineSpacing, forKey: .lineSpacing) }
         if textSize != 1 { try c.encode(textSize, forKey: .textSize) }
         if sameSize { try c.encode(true, forKey: .sameSize) }
+        if commaBreaks { try c.encode(true, forKey: .commaBreaks) }
     }
 
     public var options: CaptionOptions {
         CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .own, lineSpacing: lineSpacing,
-                       textSize: textSize)
+                       textSize: textSize, commaBreaks: commaBreaks)
     }
 }
 
