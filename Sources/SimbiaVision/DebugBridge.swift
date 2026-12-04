@@ -253,6 +253,24 @@ import SimbiaCore
             guard let i = number(1).map(Int.init), let t = number(2), words.count > 3 else { return "sounds <lane> <time> <file>|<file>…" }
             let files = words[3...].joined(separator: " ").split(separator: "|").map { URL(fileURLWithPath: String($0)) }
             job.addSounds(files, at: t, lane: i); return "adding \(files.count)"
+        case "taplevels":                      // taplevels <seconds>: what each sound track of the playing preview lets through, dB
+            guard let taps = job.sync.built?.taps else { return "no taps" }
+            let seconds = Double(words[safe: 1] ?? "") ?? 3
+            for tap in taps.values { _ = tap.takeRecorded(); tap.record = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak job] in
+                MainActor.assumeIsolated {
+                    var lines: [String] = []
+                    for (id, tap) in taps.sorted(by: { $0.key < $1.key }) {
+                        tap.record = false
+                        let all = tap.takeRecorded()
+                        let n = all.reduce(0) { $0 + $1.samples.count }
+                        let power = all.reduce(Float(0)) { $0 + $1.samples.reduce(0) { $0 + $1 * $1 } }
+                        if n > 0, power > 0 { lines.append(String(format: "%d %.1f dB", id, 10 * log10(power / Float(n)))) }
+                    }
+                    job?.appendLog("taplevels at \(String(format: "%.1f", job?.currentTime ?? 0)) s, same taps \(job?.sync.built?.taps.count == taps.count): " + lines.joined(separator: ", "))
+                }
+            }
+            return "recording \(taps.count) taps"
         case "loopdrag":                       // loopdrag <clip id> <until s>: its right edge dragged with ⌥ to there
             guard words.count > 2, let end = Double(words[2]), let c = job.audioClip(words[1]), let d = c.duration else { return "loopdrag <clip id> <until s>" }
             job.pushHistory()

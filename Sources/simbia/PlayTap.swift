@@ -36,6 +36,14 @@ func playTap(_ project: Project, url: URL, out: URL, from: Double, seconds: Doub
     if ProcessInfo.processInfo.environment["TAPTIMES"] != nil, let tap = built.taps.values.first {
         print(tap.takeRecorded().map { String(format: "%.3f", $0.start) }.joined(separator: " "))
     }
+    if ProcessInfo.processInfo.environment["TAPTRACKS"] != nil {       // each track's own level over what was played
+        for (id, tap) in built.taps.sorted(by: { $0.key < $1.key }) {
+            let all = tap.takeRecorded()
+            let n = all.reduce(0) { $0 + $1.samples.count }
+            let power = all.reduce(Float(0)) { $0 + $1.samples.reduce(0) { $0 + $1 * $1 } }
+            print(String(format: "track %d: %d buffers, %.1f dB, %.0f Hz", id, all.count, n > 0 && power > 0 ? 10 * log10(power / Float(n)) : -99, tap.sampleRate))
+        }
+    }
     for tap in built.taps.values {
         for c in tap.takeRecorded() {
             buffers += 1
