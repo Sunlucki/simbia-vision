@@ -1306,7 +1306,7 @@ extension Job {
     /// beat made a small trim spring back, and shortening a shot looked broken).
     func snapToGrid(_ time: Double, tolerance: Double = 0) -> Double {
         guard magnet, tolerance > 0, let grid = grid(at: time) else { return time }
-        let beat = grid.snap(time)
+        let beat = grid.snap(time, step: gridStep)
         return abs(beat - time) <= tolerance ? beat : time
     }
 

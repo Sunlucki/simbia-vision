@@ -180,6 +180,7 @@ extension Project {
     /// The bars of the music on the edit, piece by piece: each music clip lays its own from its start until the next
     /// one starts (the first also before it, the last on to the end) — move or trim a piece and its bars go with it.
     public func gridSpans(_ found: (AudioClip) -> Tempo.Found?) -> [GridSpan] {
+        if let grid, grid.fixed { return [GridSpan(from: -.infinity, to: .infinity, grid: grid)] }      // set by hand
         var spans: [GridSpan] = []
         for clip in audio.filter({ $0.role == .music }).sorted(by: { $0.start < $1.start }) {
             guard let f = found(clip) else { continue }

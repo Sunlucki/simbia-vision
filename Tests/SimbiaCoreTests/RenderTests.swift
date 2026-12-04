@@ -465,4 +465,43 @@ final class RenderTests: XCTestCase {
         let sides = [take("s1", "обратный план (B)"), take("s2", "боковой справа (S)")]
         XCTAssertEqual(Pipeline.Item(id: "l", label: "L", takes: sides).sets(of: "Одежда"), [""])
     }
+
+    /// The music's mini tracks: a clip's level is its own times its track's, a muted track (or one beside a solo) is
+    /// silent, the voice is left alone; a plain project is written as before; a tempo set by hand holds the bars.
+    func testMusicMiniTracks() throws {
+        var p = Project()
+        p.duration = 30
+        var loop = AudioClip(id: "a1", role: .music, src: "loop.wav", start: 3, duration: 6, gain: 0.5)
+        loop.lane = 1
+        let voice = AudioClip(id: "v1", role: .voice, src: "vo.wav", gain: 1)
+        let bed = AudioClip(id: "a0", role: .music, src: "bed.wav", gain: 0.2)
+        p.audio = [voice, bed, loop]
+        XCTAssertEqual(p.mixedAudio, p.audio)                                  // no mini tracks: as it was
+        XCTAssertEqual(p.laneCount, 2)
+        p.lanes = [SoundLane(), SoundLane(name: "Piano", gain: 0.5)]
+        XCTAssertEqual(p.mixedAudio.map(\.gain), [1, 0.2, 0.25])
+        p.lanes?[1].mute = true
+        XCTAssertEqual(p.mixedAudio.map(\.gain), [1, 0.2, 0])
+        p.lanes?[1].mute = false; p.lanes?[1].solo = true
+        XCTAssertEqual(p.mixedAudio.map(\.gain), [1, 0, 0.25])                 // the voice is no part of it
+
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p))
+        XCTAssertEqual(back.lanes, p.lanes)
+        XCTAssertEqual(back.audio.map(\.lane), [0, 0, 1])
+        let plain = String(data: try JSONEncoder().encode(Project()), encoding: .utf8)!
+        XCTAssertFalse(plain.contains("lanes"))
+        XCTAssertFalse(String(data: try JSONEncoder().encode(bed), encoding: .utf8)!.contains("lane"))
+
+        // 80 BPM by hand, a bar starting at 1 s: beats 0.75 s apart, bars 3 s
+        p.grid = BeatGrid(bpm: 80, offset: 1, fixed: true)
+        let spans = p.gridSpans { _ in Tempo.Found(bpm: 120, downbeat: 0) }
+        XCTAssertEqual(spans.count, 1)
+        XCTAssertEqual(spans.first?.grid.bpm, 80)
+        let grid = try XCTUnwrap(p.grid)
+        XCTAssertEqual(grid.snap(10.2, step: 1), 10.0, accuracy: 1e-9)
+        XCTAssertEqual(grid.snap(11.6, step: 4), 13.0, accuracy: 1e-9)
+        XCTAssertEqual(grid.snap(10.5, step: 0.5), 10.375, accuracy: 1e-9)
+        XCTAssertTrue(String(data: try JSONEncoder().encode(grid), encoding: .utf8)!.contains("fixed"))
+        XCTAssertFalse(String(data: try JSONEncoder().encode(BeatGrid(bpm: 80)), encoding: .utf8)!.contains("fixed"))
+    }
 }

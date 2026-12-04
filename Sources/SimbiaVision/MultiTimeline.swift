@@ -182,7 +182,12 @@ struct MultiTimeline: View {
                                            .map { ($0.start, $0.start + ($0.duration ?? job.duration)) }
                                    },
                                    height: Self.heights.captions) { a, b in job.captionsFromVoice(in: a, b) })
-        case .music: AudioTrack(job: job, scale: scale, roles: [.music, .effect]).frame(height: Self.heights.music)
+        case .music:
+            if job.lanesOpen {
+                MusicLaneRows(job: job, scale: scale).frame(height: MusicLanes.height(job.laneCount), alignment: .top)
+            } else {
+                AudioTrack(job: job, scale: scale, roles: [.music, .effect]).frame(height: Self.heights.music)
+            }
         }
     }
 
@@ -272,17 +277,37 @@ struct MultiTimeline: View {
                 name(lane, job.t("Голос", "Voice", "Voix"), "mic").frame(height: Self.heights.voice)
             }
         case .captions: name(lane, job.t("Субтитры", "Captions", "Sous-titres"), "captions.bubble").frame(height: Self.heights.captions)
-        case .music:                                   // the track's name opens the music library
-            Button { job.openMusic() } label: {
+        case .music:                                   // the track's name opens the music library; the chevron its mini tracks
+            if job.lanesOpen {
+                MusicLaneLabels(job: job).frame(height: MusicLanes.height(job.laneCount), alignment: .top)
+            } else {
                 HStack(spacing: 0) {
-                    label(job.t("Музыка", "Music", "Musique"), "music.note")
-                    Image(systemName: "square.grid.2x2").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).padding(.trailing, 6)
+                    Button { job.openMusic() } label: {
+                        HStack(spacing: 0) {
+                            label(job.t("Музыка", "Music", "Musique"), "music.note")
+                            Image(systemName: "square.grid.2x2").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted).padding(.trailing, 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(job.t("Аудиобиблиотека: выбрать трек для музыки", "Music library: pick the track for the music", "Bibliothèque musicale : choisir le morceau de la musique"))
+                    Button { job.ensureProject(); job.lanesOpen = true } label: {
+                        HStack(spacing: 2) {
+                            if job.laneCount > 1 {
+                                Text("\(job.laneCount)").font(.system(size: 9.5, weight: .bold).monospacedDigit()).foregroundStyle(Theme.text)
+                            }
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.text)
+                        }
+                        .frame(minWidth: 20).frame(height: 18).padding(.horizontal, 3)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                    .help(job.t("Развернуть музыку на мини-дорожки: лупы, эффекты, у каждой своя громкость", "Unfold the music into mini tracks: loops, effects, each with its own level", "Déplier la musique en mini-pistes : boucles, effets, chacune avec son niveau"))
                 }
-                .contentShape(Rectangle())
+                .frame(height: Self.heights.music)
             }
-            .buttonStyle(.plain)
-            .help(job.t("Аудиобиблиотека: выбрать трек для музыки", "Music library: pick the track for the music", "Bibliothèque musicale : choisir le morceau de la musique"))
-            .frame(height: Self.heights.music)
         }
     }
 
@@ -492,15 +517,22 @@ private struct TempoLabel: View {
     @ObservedObject private var media = MediaCache.shared
 
     var body: some View {
-        if let grid = job.grid {
-            let bpm = abs(grid.bpm - grid.bpm.rounded()) < 0.005 ? String(format: "%.0f", grid.bpm) : String(format: "%.2f", grid.bpm)
-            Label(bpm + " BPM", systemImage: "metronome")
+        let grid = job.grid
+        let bpm = grid.map { abs($0.bpm - $0.bpm.rounded()) < 0.005 ? String(format: "%.0f", $0.bpm) : String(format: "%.2f", $0.bpm) } ?? "—"
+        Button { job.tempoTools.toggle() } label: {
+            Label(bpm + " BPM", systemImage: grid?.fixed == true ? "metronome.fill" : "metronome")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Theme.muted)
-                .help(job.project?.beatSource != nil
-                      ? job.t("Темп и такты определены по музыке и двигаются вместе с ней", "Tempo and bars found in the music; they move with it", "Tempo et mesures détectés dans la musique ; ils se déplacent avec elle")
-                      : job.t("Темп из файла проекта — музыки в проекте нет", "Tempo from the project file — the project has no music", "Tempo issu du fichier de projet — le projet n’a pas de musique"))
+                .foregroundStyle(grid?.fixed == true ? Theme.text : Theme.muted)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(job.project == nil && job.video == nil)
+        .help(grid?.fixed == true
+              ? job.t("Темп задан вручную — нажмите, чтобы изменить темп и шаг сетки", "Tempo set by hand — click to change the tempo and the grid's step", "Tempo fixé à la main — cliquez pour changer le tempo et le pas de la grille")
+              : job.project?.beatSource != nil
+              ? job.t("Темп и такты определены по музыке и двигаются вместе с ней — нажмите, чтобы задать вручную", "Tempo and bars found in the music; they move with it — click to set by hand", "Tempo et mesures détectés dans la musique — cliquez pour les fixer à la main")
+              : job.t("Нажмите, чтобы задать темп и сетку", "Click to set the tempo and the grid", "Cliquez pour fixer le tempo et la grille"))
+        .popover(isPresented: $job.tempoTools, arrowEdge: .bottom) { TempoTools(job: job).preferredColorScheme(.dark) }
     }
 }
 
@@ -1978,10 +2010,14 @@ struct CaptionMenu: View {
 /// Every clip is a block: drag it to move it, drag its edge to trim it, click it to select it and open its
 /// volume (S then cuts it at the playhead, ⌫ deletes it). A drag on the empty track scrubs. A track dropped from
 /// Finder on the music track plays from where it is dropped.
-private struct AudioTrack: View {
+struct AudioTrack: View {
     @ObservedObject var job: Job
     let scale: TimeScale
     let roles: [AudioClip.Role]
+    /// One of the music's mini tracks (only its clips), or nil: every clip of the roles on one track.
+    var lane: Int? = nil
+    /// The track's height, when it is not the usual one (a mini track).
+    var height: CGFloat? = nil
     @ObservedObject private var media = MediaCache.shared
     @State private var dropping = false
     @State private var clickedX = 0.0
@@ -1991,9 +2027,12 @@ private struct AudioTrack: View {
 
     private enum Mode { case move, head, tail, scrub, fadeIn, fadeOut, fadeInCurve, fadeOutCurve }
     /// What a drag holds: the clip, its span and (for a fade knob or slope) that fade and its arc when the drag began.
-    private struct Grab { let id: String; let mode: Mode; let start: Double; let end: Double; var fade = 0.0; var bend = 0.0 }
+    private struct Grab { let id: String; let mode: Mode; let start: Double; let end: Double; var fade = 0.0; var bend = 0.0; var lane = 0 }
+    /// The clips of this track.
+    private func mine(_ clip: AudioClip) -> Bool { roles.contains(clip.role) && (lane == nil || clip.lane == lane) }
+    private var own: [AudioClip] { (job.project?.audio ?? []).filter(mine) }
     /// The track's height: where a fade's slope runs on it.
-    private var trackHeight: Double { Double(roles.contains(.voice) ? MultiTimeline.heights.voice : MultiTimeline.heights.music) }
+    private var trackHeight: Double { Double(height ?? (roles.contains(.voice) ? MultiTimeline.heights.voice : MultiTimeline.heights.music)) }
     /// The fade knobs: their size, and how far down the track a press still takes one (below it the edge trims).
     private static let knob = 9.0, knobZone = 16.0
     /// Points from a clip's edge that trim it instead of moving it.
@@ -2001,10 +2040,10 @@ private struct AudioTrack: View {
 
     var body: some View {
         Canvas { context, size in
-            for clip in clips where roles.contains(clip.role) {
+            for clip in clips where mine(clip) {
                 if let values = media.envelope(clip, projectURL: job.projectURL), !values.isEmpty {
                     let duck = clip.role != .voice && clip.duck ? job.project.flatMap { media.duckCurve($0, clip: clip, projectURL: job.projectURL) } : nil
-                    let color = clip.role == .voice ? Color.white.opacity(0.78) : Color(red: 0.91, green: 0.55, blue: 0.63).opacity(0.78)
+                    let color = clip.role == .voice ? Color.white.opacity(0.78) : MusicLanes.color(clip.lane).opacity(job.project?.laneLevel(clip.lane) == 0 ? 0.3 : 0.78)
                     draw(values, clip: clip, duck: duck, in: &context, top: 2, height: size.height - 4, width: size.width, color: color)
                 }
                 let (a, b) = span(clip)
@@ -2069,11 +2108,13 @@ private struct AudioTrack: View {
         .background(Color.white.opacity(dropping ? 0.14 : 0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .dropDestination(for: URL.self) { urls, point in
             guard roles.contains(.music), let url = urls.first else { return false }
-            job.addMusic(url, at: scale.time(at: Double(point.x)))
+            let time = scale.time(at: Double(point.x))
+            // on a mini track (or several files at once — stems): each file a clip of its own, one track after another
+            if lane != nil || urls.count > 1 { job.addSounds(urls, at: time, lane: lane ?? 0) } else { job.addMusic(url, at: time) }
             return true
         } isTargeted: { dropping = roles.contains(.music) && $0 }
         .overlay(alignment: .trailing) {
-            if let clip = shown, abs(clip.gain - 1) > 0.001 {
+            if lane == nil, let clip = shown, abs(clip.gain - 1) > 0.001 {
                 Text(decibels(clip.gain)).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.text)
                     .padding(.horizontal, 6).padding(.vertical, 2).background(Color.black.opacity(0.6), in: Capsule())
                     .padding(.trailing, 4).allowsHitTesting(false)
@@ -2089,7 +2130,7 @@ private struct AudioTrack: View {
                         let (a, b) = span(clip)
                         let entering = mode == .fadeIn || mode == .fadeInCurve
                         grabbed = Grab(id: clip.id, mode: mode, start: a, end: b, fade: entering ? clip.fadeIn : clip.fadeOut,
-                                       bend: entering ? clip.fadeInCurve : clip.fadeOutCurve)
+                                       bend: entering ? clip.fadeInCurve : clip.fadeOutCurve, lane: clip.lane)
                     } else {
                         grabbed = Grab(id: "", mode: .scrub, start: 0, end: 0)
                     }
@@ -2098,7 +2139,13 @@ private struct AudioTrack: View {
                 let delta = Double(value.translation.width) * scale.secondsPerPoint
                 switch g.mode {
                 case .scrub: job.seek(scale.time(at: Double(value.location.x)))
-                case .move: job.moveAudio(g.id, to: snapped(g.start + delta, length: g.end - g.start), undoable: false)
+                case .move:
+                    job.moveAudio(g.id, to: snapped(g.start + delta, length: g.end - g.start), undoable: false)
+                    // dragged up or down past a mini track's height: the clip goes to that track
+                    if lane != nil {
+                        let rows = Int((Double(value.translation.height) / Double(MusicLanes.pitch)).rounded())
+                        job.setLane(of: g.id, to: g.lane + rows)
+                    }
                 case .head: job.trimAudio(g.id, from: snapped(g.start + delta), to: g.end, undoable: false)
                 case .tail: job.trimAudio(g.id, from: g.start, to: min(snapped(g.end + delta), sourceEnd(g.id)), undoable: false)
                 // a fade at most half the clip, in hundredths of a second
@@ -2137,7 +2184,7 @@ private struct AudioTrack: View {
         }
         // a drag cut short (the track went out of view) must not leave the player waiting
         .onDisappear { if grabbed != nil { grabbed = nil; job.sync.holdRebuild = false; job.rebuildIfPictureChanged() } }
-        .popover(isPresented: Binding(get: { job.audioTools.map { id in clips.contains { $0.id == id && roles.contains($0.role) } } ?? false },
+        .popover(isPresented: Binding(get: { job.audioTools.map { id in clips.contains { $0.id == id && mine($0) } } ?? false },
                                       set: { if !$0 { job.audioTools = nil } }),
                  attachmentAnchor: .point(UnitPoint(x: clickedX / max(1, scale.width), y: 0)), arrowEdge: .top) {
             if let id = job.audioTools, let clip = job.project?.audio.first(where: { $0.id == id }) {
@@ -2148,12 +2195,13 @@ private struct AudioTrack: View {
 
     /// The track's clip at `time` — or its first one, when the click falls outside them all.
     private func clip(at time: Double) -> AudioClip? {
-        let own = (job.project?.audio ?? []).filter { roles.contains($0.role) }
-        return own.first { time >= $0.start && time < $0.start + ($0.duration ?? .infinity) } ?? own.first
+        let own = own
+        let under = own.first { time >= $0.start && time < $0.start + ($0.duration ?? .infinity) }
+        return lane == nil ? under ?? own.first : under         // on a mini track a click beside the clips picks none
     }
 
     /// The clip whose volume the track shows at its end: the first one.
-    private var shown: AudioClip? { (job.project?.audio ?? []).first { roles.contains($0.role) } }
+    private var shown: AudioClip? { own.first }
 
     /// Where a clip is on the edit's clock. One without a length plays to the end of its source (or of the edit).
     private func span(_ clip: AudioClip) -> (Double, Double) {
@@ -2172,7 +2220,7 @@ private struct AudioTrack: View {
     /// The clip under `x` and what a drag there does: an edge trims (the side the pointer is on — at a cut, the
     /// end of the clip before or the start of the next), the body moves.
     private func grab(at x: Double, y: Double = .infinity) -> (AudioClip, Mode)? {
-        let own = (job.project?.audio ?? []).filter { roles.contains($0.role) }
+        let own = own
         // a fade knob in a clip's top corner, before anything else
         if y <= Self.knobZone {
             var near: (clip: AudioClip, mode: Mode, distance: Double)?
@@ -2213,14 +2261,23 @@ private struct AudioTrack: View {
 
     /// A dragged edge sticks to the playhead when it comes within a few points of it.
     private func snapped(_ time: Double) -> Double {
-        abs(scale.x(time) - scale.x(job.currentTime)) <= Self.edge ? job.currentTime : time
+        if abs(scale.x(time) - scale.x(job.currentTime)) <= Self.edge { return job.currentTime }
+        return roles.contains(.voice) ? time : job.snapToGrid(time, tolerance: gridReach)
     }
+
+    /// How near a grid line (in seconds) the music's clips stick to it while «Привязка» is on.
+    private var gridReach: Double { scale.secondsPerPoint * 8 }
 
     /// A moved clip's start, or its end, sticks to the playhead.
     private func snapped(_ start: Double, length: Double) -> Double {
         if abs(scale.x(start) - scale.x(job.currentTime)) <= Self.edge { return job.currentTime }
         if abs(scale.x(start + length) - scale.x(job.currentTime)) <= Self.edge { return job.currentTime - length }
-        return start
+        guard !roles.contains(.voice) else { return start }
+        // the music's clips: the start to the grid, else the end
+        let head = job.snapToGrid(start, tolerance: gridReach)
+        if head != start { return head }
+        let tail = job.snapToGrid(start + length, tolerance: gridReach)
+        return tail != start + length ? tail - length : start
     }
 
     private var clips: [AudioClip] {

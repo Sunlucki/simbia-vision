@@ -168,6 +168,7 @@ extension Project {
         p.look = wantsPreviousFrame ? ColourLook() : nil
         p.filters = []
         p.audio = audio.map { var a = $0; a.label = nil; a.issues = []; a.note = nil; return a }   // marks on sound don't change it
+        p.lanes = lanes.map { $0.map { var l = $0; l.name = nil; return l } }
         p.titles = titles.map { TitleItem(id: "", style: $0.style, text: "", start: $0.start, duration: $0.duration, blur: $0.blur) }
         return p
     }
@@ -176,7 +177,8 @@ extension Project {
     /// projects whose preview differs only in its mix, whose new levels then go to the playing taps (`Job.remix`).
     var mixFree: Project {
         var p = pictureKey
-        p.audio = p.audio.map { var a = $0; a.gain = 1; a.fadeIn = 0; a.fadeOut = 0; a.fadeInCurve = 0; a.fadeOutCurve = 0; a.duck = false; a.sidechain = nil; return a }
+        p.audio = p.audio.map { var a = $0; a.gain = 1; a.fadeIn = 0; a.fadeOut = 0; a.fadeInCurve = 0; a.fadeOutCurve = 0; a.duck = false; a.sidechain = nil; a.lane = 0; return a }
+        p.lanes = nil                            // a mini track's level, mute and solo are levels too
         return p
     }
 

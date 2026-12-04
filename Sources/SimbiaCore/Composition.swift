@@ -322,7 +322,7 @@ extension Project {
         let mix = AVMutableAudioMix()
         var parameters: [AVMutableAudioMixInputParameters] = []
         // the voice through its chain (levelled, compressed, limited — rendered once into a cache)
-        var audio = self.audio
+        var audio = mixedAudio                     // the mini tracks' levels folded into their clips'
         if let chain = master.voice { audio = await VoiceRender.processed(audio, chain: chain, projectURL: projectURL) }
         // and clips at another speed rendered at it (pitch kept), laid in as they are
         audio = await SpeedRender.sped(audio, projectURL: projectURL)

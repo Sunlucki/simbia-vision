@@ -233,6 +233,34 @@ import SimbiaCore
                 try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
             }
             return "timing"
+        case "lanes":                          // lanes open|close|add | lanes: what there is
+            if words[safe: 1] == "open" { job.lanesOpen = true } else if words[safe: 1] == "close" { job.lanesOpen = false } else if words[safe: 1] == "add" { job.addLane() }
+            return "open \(job.lanesOpen), \(job.laneCount) tracks: " + (0..<job.laneCount).map { i in
+                "\(i) \(job.laneName(i)) \(decibels(job.lane(i).gain))\(job.lane(i).mute ? " M" : "")\(job.lane(i).solo ? " S" : "") [\((job.project?.audio ?? []).filter { $0.role != .voice && $0.lane == i }.map { String(format: "%@ %.3f", $0.id, $0.start) }.joined(separator: ", "))]" }.joined(separator: "; ")
+        case "lane":                           // lane <#> gain <dB> | mute | solo | remove | align | tools
+            guard let i = number(1).map(Int.init), words.count > 2 else { return "lane <#> gain <dB>|mute|solo|remove|align|tools" }
+            switch words[2] {
+            case "gain": if let v = number(3) { job.updateLane(i) { $0.gain = pow(10, v / 20) } }
+            case "mute": job.updateLane(i) { $0.mute.toggle() }
+            case "solo": job.updateLane(i) { $0.solo.toggle() }
+            case "remove": job.removeLane(i)
+            case "align": job.alignToGrid(lane: i)
+            case "tools": job.laneTools = i
+            default: return "lane <#> gain <dB>|mute|solo|remove|align|tools"
+            }
+            return "lane \(i): \(decibels(job.lane(i).gain)) mute \(job.lane(i).mute) solo \(job.lane(i).solo)"
+        case "sounds":                         // sounds <lane> <time> <file>|<file>…: files dropped on a mini track
+            guard let i = number(1).map(Int.init), let t = number(2), words.count > 3 else { return "sounds <lane> <time> <file>|<file>…" }
+            let files = words[3...].joined(separator: " ").split(separator: "|").map { URL(fileURLWithPath: String($0)) }
+            job.addSounds(files, at: t, lane: i); return "adding \(files.count)"
+        case "setlane":                        // setlane <clip id> <lane>
+            guard words.count > 2, let i = Int(words[2]) else { return "setlane <clip id> <lane>" }
+            job.pushHistory(); job.setLane(of: words[1], to: i); return "lane \(job.audioClip(words[1])?.lane ?? -1)"
+        case "tempo":                          // tempo <bpm> [downbeat s] | tempo auto | tempo step <beats> | tempo tools
+            if words[safe: 1] == "auto" { job.autoTempo() } else if words[safe: 1] == "tools" { job.tempoTools = true }
+            else if words[safe: 1] == "step", let v = number(2) { job.gridStep = v }
+            else if let bpm = number(1) { job.setTempo(bpm, downbeat: number(2)) }
+            return "grid \(job.grid.map { String(format: "%.2f BPM, offset %.3f, fixed %@", $0.bpm, $0.offset, $0.fixed ? "yes" : "no") } ?? "none"), step \(job.gridStep)"
         case "playtime":                       // playtime <out> <t> …: at each time, how long after play() the picture and the sound start moving
             guard words.count > 2 else { return "playtime <out> <t> …" }
             let out = words[1], steps = words[2...].compactMap(Double.init)

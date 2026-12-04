@@ -14,7 +14,9 @@ struct WorkspaceView: View {
             let timeline = max(MultiTimeline.usualHeight, proxy.size.height - 18 - 24 - 64 - 16)
             let drawer = job.drawer.map { $0.drawerHeight + 6 } ?? 0
             let tabs: CGFloat = job.pipelineAd != nil ? 54 : 0        // the stages' slider above the timeline
-            let _ = (MultiTimeline.stretch = min(1.7, max(1, 1 + (timeline - tabs - MultiTimeline.usualHeight - drawer) / MultiTimeline.clipTracks)))
+            // the music unfolded into mini tracks takes its rows out of what the other tracks would grow into
+            let lanes: CGFloat = job.lanesOpen ? max(0, MusicLanes.height(job.laneCount) - 30) : 0
+            let _ = (MultiTimeline.stretch = min(1.7, max(1, 1 + (timeline - tabs - MultiTimeline.usualHeight - drawer - lanes) / MultiTimeline.clipTracks)))
             HStack(spacing: 24) {
                 VideoStage(job: job)
                     .frame(width: stage.width, height: stage.height)

@@ -492,6 +492,15 @@ struct AudioTools: View {
                 Pill(job.t("Без звука", "Mute", "Couper le son"), icon: "speaker.slash") { job.updateAudio(clip.id) { $0.gain = 0 } }
                     .disabled(clip.gain <= 0.001)
             }
+            if clip.role != .voice {
+                // a loop goes on, a sample sits on the grid
+                PillGrid {
+                    Pill(job.t("Повторить следом", "Repeat after itself", "Répéter à la suite"), icon: "repeat") { job.repeatAudio(clip.id) }
+                        .disabled(clip.duration == nil)
+                    Pill(job.t("Поставить по сетке", "Onto the grid", "Sur la grille"), icon: "square.grid.3x1.below.line.grid.1x2") { job.alignToGrid(clip: clip.id) }
+                        .disabled(job.grid == nil)
+                }
+            }
             if clip.role == .voice {
                 let replacing = captionsOver(clip)
                 PillGrid(columns: 1) {
@@ -1112,7 +1121,7 @@ private struct ShotIssues: View {
 
 // MARK: - Pieces
 
-private struct Heading: View {
+struct Heading: View {
     let kicker: String
     let title: String?
     let detail: String

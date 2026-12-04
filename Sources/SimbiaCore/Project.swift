@@ -23,6 +23,9 @@ public struct Project: Codable, Equatable, Sendable {
     /// `transform` (`Shot.cutout`) is laid over the picture under it instead — its screen cut out, made smaller, moved.
     public var layers: [Shot] = []
     public var audio: [AudioClip] = []
+    /// The music's mini tracks (loops, risers, effects), top to bottom: a music or effect clip plays on the one its
+    /// `lane` names, at that track's level on top of its own. nil = the one music track of before.
+    public var lanes: [SoundLane]?
     public var overlays: [OverlayClip] = []
     public var captions = CaptionTrack()
     public var titles: [TitleItem] = []
@@ -70,6 +73,7 @@ public struct Project: Codable, Equatable, Sendable {
         shots = try c.value(.shots, d.shots)
         layers = try c.value(.layers, d.layers)
         audio = try c.value(.audio, d.audio)
+        lanes = try c.decodeIfPresent([SoundLane].self, forKey: .lanes)
         overlays = try c.value(.overlays, d.overlays)
         captions = try c.value(.captions, d.captions)
         titles = try c.value(.titles, d.titles)
@@ -208,13 +212,25 @@ public struct BeatGrid: Codable, Equatable, Sendable {
     public var offset = 0.0
     /// The music clip it was found from (`Project.beatSignature`); nil = set by hand or by a script.
     public var source: String?
+    /// Set by hand in the app (the tempo's window): the bars stay as set whatever music is laid — loops and stems
+    /// of a session made at this tempo all sit on one grid.
+    public var fixed = false
 
-    public init(bpm: Double = 120, offset: Double = 0, source: String? = nil) { self.bpm = bpm; self.offset = offset; self.source = source }
+    enum CodingKeys: String, CodingKey { case bpm, offset, source, fixed }
+
+    public init(bpm: Double = 120, offset: Double = 0, source: String? = nil, fixed: Bool = false) { self.bpm = bpm; self.offset = offset; self.source = source; self.fixed = fixed }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bpm = try c.value(.bpm, 120.0)
         offset = try c.value(.offset, 0.0)
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        fixed = try c.value(.fixed, false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(bpm, forKey: .bpm); try c.encode(offset, forKey: .offset); try c.encodeIfPresent(source, forKey: .source)
+        if fixed { try c.encode(true, forKey: .fixed) }
     }
 
     public var beat: Double { 60 / max(bpm, 1) }
@@ -222,6 +238,12 @@ public struct BeatGrid: Codable, Equatable, Sendable {
     /// The nearest beat to `time`.
     public func snap(_ time: Double) -> Double {
         offset + ((time - offset) / beat).rounded() * beat
+    }
+
+    /// The nearest line of a grid `step` beats wide (4 = bars, 1 = beats, 0.5, 0.25).
+    public func snap(_ time: Double, step: Double) -> Double {
+        let width = beat * max(step, 0.0625)
+        return offset + ((time - offset) / width).rounded() * width
     }
 }
 
@@ -584,6 +606,8 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
     /// the length on the edit; it plays `duration · speed` of the source from `inPoint`. A sped shot's own sound has
     /// the shot's speed.
     public var speed = 1.0
+    /// Which of the music's mini tracks it plays on (`Project.lanes`), from 0. The voice has none.
+    public var lane = 0
 
     /// Where in its source the clip is at `time` on the edit.
     public func source(at time: Double) -> Double { inPoint + (time - start) * speed }
@@ -597,7 +621,7 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         ("pause", "Лишняя пауза", "Pause too long"), ("redo", "Переозвучить", "Record again"),
     ]
 
-    enum CodingKeys: String, CodingKey { case id, role, src, start, inPoint = "in", duration, gain, duck, sidechain, fadeIn, fadeOut, fadeInCurve, fadeOutCurve, label, issues, note, unlinked, speed }
+    enum CodingKeys: String, CodingKey { case id, role, src, start, inPoint = "in", duration, gain, duck, sidechain, fadeIn, fadeOut, fadeInCurve, fadeOutCurve, label, issues, note, unlinked, speed, lane }
 
     public init(id: String, role: Role, src: String, start: Double = 0, inPoint: Double = 0,
                 duration: Double? = nil, gain: Double = 1, duck: Bool = false,
@@ -626,6 +650,7 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         unlinked = try c.value(.unlinked, false)
         speed = max(0.05, try c.value(.speed, 1.0))                  // 0 or below would never move on
+        lane = max(0, try c.value(.lane, 0))
     }
 
     /// Unmarked clips are written as before (no empty `issues`, no `unlinked` while hooked).
@@ -642,6 +667,61 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         if let note, !note.isEmpty { try c.encode(note, forKey: .note) }
         if unlinked { try c.encode(true, forKey: .unlinked) }
         if speed != 1 { try c.encode(speed, forKey: .speed) }
+        if lane != 0 { try c.encode(lane, forKey: .lane) }
+    }
+}
+
+/// One of the music's mini tracks: its name and its level over the clips on it.
+public struct SoundLane: Codable, Equatable, Sendable {
+    public static let most = 10
+    public var name: String?
+    /// Linear gain on top of each clip's own: 1 = as the clips are.
+    public var gain = 1.0
+    public var mute = false
+    /// While any track is solo, only the solo ones sound.
+    public var solo = false
+
+    enum CodingKeys: String, CodingKey { case name, gain, mute, solo }
+
+    public init(name: String? = nil, gain: Double = 1, mute: Bool = false, solo: Bool = false) {
+        self.name = name; self.gain = gain; self.mute = mute; self.solo = solo
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        gain = max(0, try c.value(.gain, 1.0))
+        mute = try c.value(.mute, false)
+        solo = try c.value(.solo, false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(name, forKey: .name); try c.encode(gain, forKey: .gain)
+        if mute { try c.encode(true, forKey: .mute) }
+        if solo { try c.encode(true, forKey: .solo) }
+    }
+}
+
+extension Project {
+    /// How many mini tracks the music has (one when none are set).
+    public var laneCount: Int { max(1, lanes?.count ?? 1, (audio.filter { $0.role != .voice }.map(\.lane).max() ?? 0) + 1) }
+
+    /// The level a mini track puts on its clips: its own gain, nothing while it is muted or another one is solo.
+    public func laneLevel(_ index: Int) -> Double {
+        guard let lanes, !lanes.isEmpty else { return 1 }
+        let lane = index < lanes.count ? lanes[index] : SoundLane()
+        if lane.mute || (lanes.contains(where: \.solo) && !lane.solo) { return 0 }
+        return lane.gain
+    }
+
+    /// The sound as it is mixed: every music and effect clip at its own level times its mini track's.
+    public var mixedAudio: [AudioClip] {
+        guard let lanes, !lanes.isEmpty else { return audio }
+        return audio.map { clip in
+            guard clip.role != .voice else { return clip }
+            var c = clip; c.gain = clip.gain * laneLevel(clip.lane); return c
+        }
     }
 }
 

@@ -456,6 +456,15 @@ struct Look: Equatable, Codable {
     @Published var magnet = UserDefaults.standard.object(forKey: "timeline.magnet") as? Bool ?? true {
         didSet { UserDefaults.standard.set(magnet, forKey: "timeline.magnet") }
     }
+    /// The music track is unfolded into its mini tracks.
+    @Published var lanesOpen = false
+    /// How fine the grid is that things stick to, in beats: 4 = bars, 1 = beats, 0.5, 0.25.
+    @Published var gridStep = UserDefaults.standard.object(forKey: "timeline.gridStep") as? Double ?? 1 {
+        didSet { UserDefaults.standard.set(gridStep, forKey: "timeline.gridStep") }
+    }
+    /// The mini track whose window (level, name) is open.
+    @Published var laneTools: Int?
+    @Published var tempoTools = false
     /// The preview shows the footage without any colour (grades and look stay in the project).
     @Published var colourCompare = false
     /// The shot whose colour is being matched right now (the button shows it working).
