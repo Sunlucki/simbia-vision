@@ -253,6 +253,12 @@ import SimbiaCore
             guard let i = number(1).map(Int.init), let t = number(2), words.count > 3 else { return "sounds <lane> <time> <file>|<file>…" }
             let files = words[3...].joined(separator: " ").split(separator: "|").map { URL(fileURLWithPath: String($0)) }
             job.addSounds(files, at: t, lane: i); return "adding \(files.count)"
+        case "loopdrag":                       // loopdrag <clip id> <until s>: its right edge dragged with ⌥ to there
+            guard words.count > 2, let end = Double(words[2]), let c = job.audioClip(words[1]), let d = c.duration else { return "loopdrag <clip id> <until s>" }
+            job.pushHistory()
+            var ids = job.loopAudio(c.id, from: c.start + d, until: c.start + d + 0.4, replacing: [], fadeOut: c.fadeOut)      // a drag passes through places
+            ids = job.loopAudio(c.id, from: c.start + d, until: end, replacing: ids, fadeOut: c.fadeOut)
+            return "copies: " + ids.compactMap { job.audioClip($0) }.map { String(format: "%.3f+%.3f", $0.start, $0.duration ?? 0) }.joined(separator: " ")
         case "setlane":                        // setlane <clip id> <lane>
             guard words.count > 2, let i = Int(words[2]) else { return "setlane <clip id> <lane>" }
             job.pushHistory(); job.setLane(of: words[1], to: i); return "lane \(job.audioClip(words[1])?.lane ?? -1)"

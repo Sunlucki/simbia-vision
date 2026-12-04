@@ -140,6 +140,36 @@ extension Job {
         focus = .audio(copy.id)
     }
 
+    /// The clip's right edge dragged with ⌥, as a loop is drawn out in a DAW: copies of the clip one after another
+    /// from its end (`from`) up to `end`, the last one cut there. Called at every step of the drag — `previous` are the
+    /// copies of the step before, replaced. The clip's fade-out goes to the last copy. Returns the copies' ids.
+    func loopAudio(_ id: String, from: Double, until end: Double, replacing previous: [String], fadeOut: Double) -> [String] {
+        guard var p = project else { return previous }
+        p.audio.removeAll { previous.contains($0.id) }
+        guard let i = p.audio.firstIndex(where: { $0.id == id }) else { return [] }
+        let length = from - p.audio[i].start
+        let limit = min(end, p.duration)
+        var copies: [AudioClip] = []
+        if length >= 0.05 {
+            var start = from
+            while start < limit - 0.02, copies.count < 400 {
+                var copy = p.audio[i]
+                copy.id = previous.indices.contains(copies.count) ? previous[copies.count] : Project.newID("a")
+                copy.start = start
+                copy.duration = min(length, limit - start)
+                copy.fadeIn = 0; copy.fadeOut = 0
+                copies.append(copy)
+                start += length
+            }
+        }
+        p.audio[i].duration = length
+        p.audio[i].fadeOut = copies.isEmpty ? fadeOut : 0
+        if !copies.isEmpty { copies[copies.count - 1].fadeOut = min(fadeOut, (copies[copies.count - 1].duration ?? 0) / 2) }
+        p.audio.insert(contentsOf: copies, at: i + 1)
+        project = p
+        return copies.map(\.id)
+    }
+
     /// Starts on the grid: one clip, or every clip of a mini track (nil = of all of them). Lengths stay.
     func alignToGrid(clip id: String? = nil, lane: Int? = nil) {
         guard var p = project else { return }

@@ -2027,7 +2027,9 @@ struct AudioTrack: View {
 
     private enum Mode { case move, head, tail, scrub, fadeIn, fadeOut, fadeInCurve, fadeOutCurve }
     /// What a drag holds: the clip, its span and (for a fade knob or slope) that fade and its arc when the drag began.
-    private struct Grab { let id: String; let mode: Mode; let start: Double; let end: Double; var fade = 0.0; var bend = 0.0; var lane = 0 }
+    private struct Grab { let id: String; let mode: Mode; let start: Double; let end: Double; var fade = 0.0; var bend = 0.0; var lane = 0
+                          /// ⌥ held as the right edge was taken: the clip is repeated after itself up to where the edge is dragged.
+                          var loop = false; var copies: [String] = []; var fadeOut = 0.0 }
     /// The clips of this track.
     private func mine(_ clip: AudioClip) -> Bool { roles.contains(clip.role) && (lane == nil || clip.lane == lane) }
     private var own: [AudioClip] { (job.project?.audio ?? []).filter(mine) }
@@ -2039,7 +2041,26 @@ struct AudioTrack: View {
     private static let edge = 6.0
 
     var body: some View {
+        let spans = roles.contains(.voice) ? [] : job.gridSpans
+        let step = job.gridStep
         Canvas { context, size in
+            // the grid under the music: bars, beats when there is room, and the snap step's lines when it is finer
+            let h = Double(size.height), end = scale.start + scale.span
+            for span in spans {
+                let grid = span.grid, bar = grid.beat * 4
+                var lines = [(bar, 0.34, 4.0), (grid.beat, 0.16, 7.0)]
+                if step < 1 { lines.append((grid.beat * step, 0.09, 9.0)) }
+                for (width, alpha, least) in lines {
+                    guard width > 0.001, width / scale.secondsPerPoint >= least else { continue }
+                    var k = ((max(span.from, scale.start) - grid.offset) / width).rounded(.up)
+                    while grid.offset + k * width < min(span.to, end) {
+                        let x = scale.x(grid.offset + k * width)
+                        context.stroke(Path { $0.move(to: .init(x: x, y: 0)); $0.addLine(to: .init(x: x, y: h)) },
+                                       with: .color(.white.opacity(alpha)), lineWidth: 1)
+                        k += 1
+                    }
+                }
+            }
             for clip in clips where mine(clip) {
                 if let values = media.envelope(clip, projectURL: job.projectURL), !values.isEmpty {
                     let duck = clip.role != .voice && clip.duck ? job.project.flatMap { media.duckCurve($0, clip: clip, projectURL: job.projectURL) } : nil
@@ -2130,7 +2151,8 @@ struct AudioTrack: View {
                         let (a, b) = span(clip)
                         let entering = mode == .fadeIn || mode == .fadeInCurve
                         grabbed = Grab(id: clip.id, mode: mode, start: a, end: b, fade: entering ? clip.fadeIn : clip.fadeOut,
-                                       bend: entering ? clip.fadeInCurve : clip.fadeOutCurve, lane: clip.lane)
+                                       bend: entering ? clip.fadeInCurve : clip.fadeOutCurve, lane: clip.lane,
+                                       loop: mode == .tail && clip.role != .voice && NSEvent.modifierFlags.contains(.option), fadeOut: clip.fadeOut)
                     } else {
                         grabbed = Grab(id: "", mode: .scrub, start: 0, end: 0)
                     }
@@ -2147,7 +2169,12 @@ struct AudioTrack: View {
                         job.setLane(of: g.id, to: g.lane + rows)
                     }
                 case .head: job.trimAudio(g.id, from: snapped(g.start + delta), to: g.end, undoable: false)
-                case .tail: job.trimAudio(g.id, from: g.start, to: min(snapped(g.end + delta), sourceEnd(g.id)), undoable: false)
+                case .tail:
+                    if g.loop {            // ⌥: copies of the clip one after another up to the dragged edge
+                        grabbed?.copies = job.loopAudio(g.id, from: g.end, until: snapped(g.end + delta), replacing: g.copies, fadeOut: g.fadeOut)
+                    } else {
+                        job.trimAudio(g.id, from: g.start, to: min(snapped(g.end + delta), sourceEnd(g.id)), undoable: false)
+                    }
                 // a fade at most half the clip, in hundredths of a second
                 case .fadeIn: job.updateAudio(g.id, undoable: false) { $0.fadeIn = (max(0, min((g.end - g.start) / 2, g.fade + delta)) * 100).rounded() / 100 }
                 case .fadeOut: job.updateAudio(g.id, undoable: false) { $0.fadeOut = (max(0, min((g.end - g.start) / 2, g.fade - delta)) * 100).rounded() / 100 }
