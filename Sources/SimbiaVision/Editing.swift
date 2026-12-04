@@ -793,6 +793,7 @@ extension Job {
             let end = c.duration.map { c.start + $0 } ?? .infinity
             let cut = d < 0 ? t + d : t
             if end <= cut + eps { out.append(c); continue }  // wholly before the edit
+            if c.role == .effect { out.append(c); continue } // a sound lying across the edit (an ambience, a loop) stays whole, like music
             var left = c
             left.duration = cut - c.start; left.fadeOut = 0
             if (left.duration ?? 0) > 0.05 { out.append(left) }
@@ -860,12 +861,12 @@ extension Job {
         focus = .shot(id)
     }
 
-    /// Voice and effect clips cut in two where `t` falls inside them (music and unhooked voice are left whole).
+    /// Voice clips cut in two where `t` falls inside them (music, sounds and unhooked voice are left whole).
     static func cutSound(_ clips: [AudioClip], at t: Double) -> [AudioClip] {
         var out: [AudioClip] = []
         for c in clips {
             let end = c.duration.map { c.start + $0 } ?? .infinity
-            guard c.role != .music, !c.unlinked, t > c.start + 0.01, t < end - 0.01 else { out.append(c); continue }
+            guard c.role == .voice, !c.unlinked, t > c.start + 0.01, t < end - 0.01 else { out.append(c); continue }
             var left = c, right = c
             left.duration = t - c.start; left.fadeOut = 0
             right.id = Project.newID("a"); right.start = t; right.inPoint = c.source(at: t)
