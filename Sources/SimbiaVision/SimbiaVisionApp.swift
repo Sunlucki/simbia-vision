@@ -1015,6 +1015,7 @@ struct Look: Equatable, Codable {
     /// finished. Rewind first in that case.
     func play() {
         if currentTime >= duration - 0.08 { seek(0) }
+        setPitch(forRate: 1)
         player.play()
     }
 

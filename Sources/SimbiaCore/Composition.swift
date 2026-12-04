@@ -14,12 +14,20 @@ public struct BuiltComposition: @unchecked Sendable {
     public let missing: [String]
     /// The app's preview (`live`): each sound track's levels, put on its samples by a tap (`LevelTap`), by track id.
     public var taps: [CMPersistentTrackID: LevelTap] = [:]
+    /// The app's preview with no sound stretched: at its own speed the player needs no pitch keeping, and without it
+    /// it starts sooner after play (measured 0.1–0.15 s).
+    public var plain = false
+    /// The app's preview plays the clips' quick copies (`PreviewProxy`).
+    public var copies = false
+
+    /// Sound at another speed keeps its pitch (spectral); the plain preview at its own speed takes the light way.
+    public func pitch(atRate rate: Float) -> AVAudioTimePitchAlgorithm { plain && abs(rate) == 1 ? .varispeed : .spectral }
 
     public func playerItem() -> AVPlayerItem {
         let item = AVPlayerItem(asset: asset)
         item.videoComposition = video
         item.audioMix = audio
-        item.audioTimePitchAlgorithm = .spectral         // sound at another speed keeps its pitch
+        item.audioTimePitchAlgorithm = pitch(atRate: 1)
         // no spatial audio: the system set its spatialiser up anew for every sound track of every new item (and took
         // the old item's down), a few hundred ms each — with a dozen tracks the preview showed nothing for 7–20 s
         // after each rebuild. The edit's sound is plain stereo.
@@ -79,6 +87,18 @@ extension Project {
             assets[path] = a
             return a
         }
+        // the app's preview plays a clip's quick copy when it has one (`PreviewProxy`): the same pictures at the same
+        // times, any of them a few decodes away; the sound and everything else keep the file itself
+        var pictures: [String: AVURLAsset] = [:]
+        let copies = live && PreviewProxy.usable(previewSources(projectURL: projectURL))        // all of them or none
+        func footage(_ path: String) -> AVURLAsset {
+            guard copies else { return asset(path) }
+            if let a = pictures[path] { return a }
+            let a = PreviewProxy.ready(for: Self.resolve(path, relativeTo: projectURL))
+                .map { AVURLAsset(url: $0, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]) } ?? asset(path)
+            pictures[path] = a
+            return a
+        }
 
         let context = RenderContext(project: self, projectURL: projectURL, drawsOverlay: overlay)
         // motion blur: every shot again on a third track, one source frame late — the compositor measures how
@@ -101,7 +121,7 @@ extension Project {
                 continue
             }
             do {
-                guard let sourceTrack = try await asset(layer.src).loadTracks(withMediaType: .video).first else { missing.append(layer.src); continue }
+                guard let sourceTrack = try await footage(layer.src).loadTracks(withMediaType: .video).first else { missing.append(layer.src); continue }
                 let picture = try await sourceTrack.load(.timeRange)
                 let first = picture.start.seconds, last = picture.end.seconds
                 let want = range.duration.seconds * layer.speed               // its footage, at its speed
@@ -145,7 +165,7 @@ extension Project {
                 continue
             }
             do {
-                let source = asset(shot.src)
+                let source = footage(shot.src)
                 guard let sourceTrack = try await source.loadTracks(withMediaType: .video).first else {
                     // an image in a format not listed as a still is drawn as one; anything else stays black
                     if context.still(shot) == nil { missing.append(shot.src) }
@@ -313,6 +333,7 @@ extension Project {
         struct Lane { let key: String; var end: Double; let track: AVMutableCompositionTrack; let source: String; let panLaw: Double
                       var clips: [(clip: AudioClip, span: Double)]; var endSample: Int64? = nil }
         var lanes: [Lane] = []
+        var stretched = false
         for clip in audio.sorted(by: { $0.start < $1.start }) {
             do {
                 let source = asset(clip.src)
@@ -358,6 +379,7 @@ extension Project {
                                                                duration: CMTime(value: used, timescale: 48_000)),
                                                    of: sourceTrack, at: CMTime(value: at, timescale: 48_000))
                 if used != end - at {
+                    stretched = true
                     lanes[k].track.scaleTimeRange(CMTimeRange(start: CMTime(value: at, timescale: 48_000), duration: CMTime(value: used, timescale: 48_000)),
                                                   toDuration: CMTime(value: end - at, timescale: 48_000))
                 }
@@ -373,7 +395,7 @@ extension Project {
             if live {
                 let levels = LevelTap.Levels(clips: lane.clips.map { ($0.clip, $0.span, $0.clip.duck ? envelope?.curve($0.clip) : nil) },
                                              panLaw: lane.panLaw)
-                let tap = LevelTap(levels)
+                let tap = LevelTap(levels, late: !stretched)
                 let made = AVMutableAudioMixInputParameters()
                 made.trackID = lane.track.trackID
                 made.audioTapProcessor = tap.takeProcessor()
@@ -398,6 +420,8 @@ extension Project {
         video.instructions = instructions
         var built = BuiltComposition(asset: comp, video: video, audio: mix, context: context, missing: missing)
         built.taps = taps
+        built.plain = live && !stretched
+        built.copies = copies
         return built
     }
 }

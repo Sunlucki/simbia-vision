@@ -34,14 +34,20 @@ public final class LevelTap: @unchecked Sendable {
     private let lock = NSLock()
     // the render thread's own
     private var rate = 48_000.0, channels = 2, interleaved = false
+    private let late: Bool
+    private var told = Double.nan, toldFrames = 0
     /// For `simbia playtap`: what the tap let through (the left channel), with the edit time of its first sample.
     public var record = false
     private var recorded: [(start: Double, samples: [Float])] = []
     public func takeRecorded() -> [(start: Double, samples: [Float])] { lock.withLock { recorded } }
     public var sampleRate: Double { rate }
 
-    init(_ levels: Levels) {
+    /// `late`: the tap sits after the mix's effects. The player starts a track with a tap before them 0.3 s later
+    /// (measured: space to moving picture 0.75 s against 0.4 s); the price is that a late tap is told the time of the
+    /// buffer before, which `apply` makes up for.
+    init(_ levels: Levels, late: Bool = false) {
         self.levels = levels
+        self.late = late
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: UnsafeMutableRawPointer(Unmanaged.passRetained(self).toOpaque()),
@@ -61,7 +67,7 @@ public final class LevelTap: @unchecked Sendable {
                 me.apply(buffers, frames: Int(framesOut.pointee), reported: range.start)
             })
         var tap: MTAudioProcessingTap?
-        if MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap) == noErr {
+        if MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, late ? kMTAudioProcessingTapCreationFlag_PostEffects : kMTAudioProcessingTapCreationFlag_PreEffects, &tap) == noErr {
             processor = tap
         } else {
             Unmanaged.passUnretained(self).release()                 // the tap never took it
@@ -78,10 +84,20 @@ public final class LevelTap: @unchecked Sendable {
         // A buffer without a time (the first after a start or a seek: the player's silent preroll) stays silent. (A tap
         // after the mix's effects is told the buffer before's time; this one, before them, its own — measured.)
         let known = reported.isNumeric
-        let start = reported.seconds
+        var start = reported.seconds
         guard known else {
+            told = .nan
             for b in list { if let d = b.mData { memset(d, 0, Int(b.mDataByteSize)) } }
             return
+        }
+        if late {
+            // told the buffer before's start: this one's is a buffer further — by the step between the last two when
+            // they follow one another (any speed, either way), else by the last buffer's length
+            let step = start - told
+            let length = Double(toldFrames > 0 ? toldFrames : n) / rate
+            let ahead = told.isNaN || abs(step) > length * 6 || step == 0 ? length : step
+            told = start; toldFrames = n
+            start += ahead
         }
         let (now, before, from, made) = lock.withLock { (levels, gliding, glide, generation) }
         var g = from

@@ -63,6 +63,10 @@ struct SyncStatus: Equatable {
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
     var buildTask: Task<Void, Never>?
+    /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
+    var copyTask: Task<Void, Never>?
+    var copyFiles: [URL] = []
+    var copyKept: [URL] = []
     /// The latest seek, and whether it is still on its way: until it lands the player reports where it was
     /// (a freshly rebuilt item: 0), and the playhead must not jump there meanwhile.
     var seeks = 0
@@ -710,6 +714,7 @@ extension Job {
                         NotificationCenter.default.post(name: .previewHold, object: player)
                     }
                 }
+                self.preparePreviewCopies()
                 if !built.missing.isEmpty {
                     let names = built.missing.map { ($0 as NSString).lastPathComponent }
                     self.show(self.t("Не найдены файлы (показаны чёрным): ", "Files not found (shown as black): ", "Fichiers introuvables (affichés en noir) : ")
@@ -717,6 +722,44 @@ extension Job {
                 }
             } catch {
                 self?.show(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    /// The preview's quick copies of the edit's clips (`PreviewProxy`), made in the background one at a time; when
+    /// new ones are ready the preview is built again and plays them — a drag along the timeline then gets a picture
+    /// for every place it passes.
+    func preparePreviewCopies() {
+        guard let project, !PreviewProxy.off else { return }
+        let all = project.previewSources(projectURL: projectURL)
+        if sync.copyKept != all {                       // once per set of clips: their copies are in use
+            sync.copyKept = all
+            Task.detached(priority: .utility) { PreviewProxy.keep(all) }
+        }
+        let plays = sync.built?.copies ?? false
+        if plays, PreviewProxy.usable(all) { return }
+        if sync.copyTask != nil, sync.copyFiles == all { return }      // already on its way
+        sync.copyTask?.cancel()
+        sync.copyFiles = all
+        let url = projectURL, began = Date()
+        sync.copyTask = Task.detached(priority: .utility) { [weak self] in
+            var made = 0, megabytes = 0.0
+            for file in await PreviewProxy.plan(all) {
+                if Task.isCancelled { return }
+                guard PreviewProxy.ready(for: file) == nil else { continue }
+                if let copy = try? await PreviewProxy.make(file) {
+                    made += 1
+                    megabytes += (((try? FileManager.default.attributesOfItem(atPath: copy.path)[.size]) as? NSNumber)?.doubleValue ?? 0) / 1_000_000
+                }
+            }
+            if Task.isCancelled { return }
+            let count = made, size = megabytes
+            await MainActor.run {
+                guard let self else { return }
+                self.sync.copyTask = nil; self.sync.copyFiles = []
+                if count > 0 { self.appendLog(String(format: "Preview copies: %d clips, %.0f MB, %.1f s", count, size, Date().timeIntervalSince(began))) }
+                // all there now (made, or made on an earlier day): the preview is built again and plays them
+                if self.projectURL == url, self.project != nil, PreviewProxy.usable(all) != plays { self.rebuildComposition() }
             }
         }
     }

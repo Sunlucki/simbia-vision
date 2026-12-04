@@ -281,15 +281,25 @@ extension Job {
     // MARK: J / K / L
 
     /// L plays forward, faster with each press (1×, 2×, 4×); J backwards the same way; K stops.
+    /// The way the item keeps the sound's pitch at this speed (`BuiltComposition.pitch`), set before the speed is.
+    func setPitch(forRate rate: Float) {
+        guard let item = player.currentItem, let wanted = sync.built?.pitch(atRate: rate), item.audioTimePitchAlgorithm != wanted else { return }
+        item.audioTimePitchAlgorithm = wanted
+    }
+
     func shuttle(_ direction: Int) {
         let rate = player.rate
         if direction == 0 {
             player.pause()
         } else if direction > 0 {
             if currentTime >= duration - 0.08 { seek(0) }
-            player.rate = rate > 0 ? min(rate * 2, 4) : 1
+            let next: Float = rate > 0 ? min(rate * 2, 4) : 1
+            setPitch(forRate: next)
+            player.rate = next
         } else if player.currentItem?.canPlayReverse == true {
-            player.rate = rate < 0 ? max(rate * 2, -4) : -1
+            let next: Float = rate < 0 ? max(rate * 2, -4) : -1
+            setPitch(forRate: next)
+            player.rate = next
         } else {
             player.pause()
             seek(currentTime - 1)

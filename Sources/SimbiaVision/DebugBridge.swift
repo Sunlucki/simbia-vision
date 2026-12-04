@@ -233,25 +233,63 @@ import SimbiaCore
                 try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
             }
             return "timing"
+        case "playtime":                       // playtime <out> <t> …: at each time, how long after play() the picture and the sound start moving
+            guard words.count > 2 else { return "playtime <out> <t> …" }
+            let out = words[1], steps = words[2...].compactMap(Double.init)
+            Task { @MainActor in
+                let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "measuring")
+                defer { ProcessInfo.processInfo.endActivity(awake) }
+                var lines: [String] = []
+                for t in steps {
+                    job.player.pause()
+                    job.seek(t)
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    let before = SimbiaCompositor.framesDrawn
+                    let at = job.player.currentTime().seconds
+                    let began = ProcessInfo.processInfo.systemUptime
+                    job.play()
+                    let called = ProcessInfo.processInfo.systemUptime
+                    var playing = -1.0, picture = -1.0, moved = -1.0, waited = ""
+                    while ProcessInfo.processInfo.systemUptime - began < 10, playing < 0 || picture < 0 || moved < 0 {
+                        let now = ProcessInfo.processInfo.systemUptime - began
+                        if playing < 0, job.player.timeControlStatus == .playing { playing = now }
+                        if playing < 0, let why = job.player.reasonForWaitingToPlay?.rawValue, !waited.contains(why) { waited += why + " " }
+                        if picture < 0, SimbiaCompositor.framesDrawn > before { picture = now }
+                        if moved < 0, job.player.currentTime().seconds > at + 0.04 { moved = now }
+                        try? await Task.sleep(for: .milliseconds(1))
+                    }
+                    let mark = SimbiaCompositor.framesDrawn, from = job.player.currentTime().seconds
+                    try? await Task.sleep(for: .milliseconds(2000))
+                    let fps = Double(SimbiaCompositor.framesDrawn - mark) / 2, ran = job.player.currentTime().seconds - from
+                    job.player.pause()
+                    lines.append(String(format: "play at %.1f: call %.0f ms, playing after %.0f ms, new picture after %.0f ms, time moves after %.0f ms; then %.1f pictures/s, %.2f s of film in 2 s; waited: %@",
+                                        t, (called - began) * 1000, playing * 1000, picture * 1000, moved * 1000, fps, ran, waited.isEmpty ? "-" : waited))
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                try? lines.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+            }
+            return "timing"
         case "scrub":                          // scrub <from> <to> <steps> <ms> <out>: seeks as a drag does, one every <ms>; latencies written to <out>
             guard let a = number(1), let b = number(2), let n = number(3).map(Int.init), let ms = number(4), words.count > 5, n > 1 else { return "scrub <from> <to> <steps> <ms> <out>" }
-            let raw = words[5] == "raw"                 // the player alone, the editor's playhead left where it is
+            let raw = words[5] == "raw"                 // without reading back what the player shows at each step (that costs time itself)
             let out = words[(raw ? 6 : 5)...].joined(separator: " ")
             Task { @MainActor in
+                let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "measuring")   // no App Nap: it held a background copy's timers back
+                defer { ProcessInfo.processInfo.endActivity(awake) }
                 SimbiaCompositor.resetStats()
                 let began = ProcessInfo.processInfo.systemUptime
-                final class Tally: @unchecked Sendable { var done: [Double] = [], dropped = 0, finishedAll = 0.0, black = 0, pictures = 0, none = 0 }
+                final class Tally: @unchecked Sendable { var done: [Double] = [], dropped = 0, finishedAll = 0.0, black = 0, pictures = 0, none = 0, inSeek = 0.0, overslept = 0.0 }
                 let tally = Tally()
                 for i in 0..<n {
                     let asked = ProcessInfo.processInfo.systemUptime
                     let t = a + (b - a) * Double(i) / Double(n - 1)
-                    if raw {
-                        job.player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: { _ in })
-                    } else { job.seek(t) }
-                    _ = asked
+                    job.seek(t)
+                    let called = ProcessInfo.processInfo.systemUptime
+                    tally.inSeek += called - asked
                     try? await Task.sleep(for: .milliseconds(Int(ms)))
+                    tally.overslept += ProcessInfo.processInfo.systemUptime - called - ms / 1000
                     // what the player has to show now: nothing, a black picture, or a picture
-                    if let item = job.player.currentItem {
+                    if !raw, let item = job.player.currentItem {
                         if scrubOutput == nil || !item.outputs.contains(where: { $0 === scrubOutput }) {
                             let o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
                             item.add(o); scrubOutput = o
@@ -278,9 +316,9 @@ import SimbiaCore
                     if SimbiaCompositor.framesDrawn == settled { quiet += 1 } else { settled = SimbiaCompositor.framesDrawn; quiet = 0; tally.finishedAll = ProcessInfo.processInfo.systemUptime }
                 }
                 let s = SimbiaCompositor.currentStats
-                let text = String(format: "seeks %d every %.0f ms (%.2f s): pictures drawn %d (%.1f ms each, slowest %.0f ms), black (no footage) %d, cancelled %d; the loop took %.2f s; at the steps: new picture %d, black %d, none %d",
+                let text = String(format: "seeks %d every %.0f ms (%.2f s): pictures drawn %d (%.1f ms each, slowest %.0f ms), black (no footage) %d, cancelled %d; the loop took %.2f s (inside seek calls %.2f s, late wake-ups %.2f s); at the steps: new picture %d, black %d, none %d",
                                   n, ms, Double(n) * ms / 1000, s.frames, s.frames > 0 ? s.seconds / Double(s.frames) * 1000 : 0, s.slowest * 1000, s.empty, s.cancelled,
-                                  asked - began, tally.pictures, tally.black, tally.none)
+                                  asked - began, tally.inSeek, tally.overslept, tally.pictures, tally.black, tally.none)
                 try? text.write(toFile: out, atomically: true, encoding: .utf8)
             }
             return "scrubbing"

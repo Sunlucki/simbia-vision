@@ -22,6 +22,7 @@ import UniformTypeIdentifiers
 //   simbia pauses <project.simbia> [seconds] [--apply]  the pauses between words; --apply takes them out and saves
 //   simbia suggest <project.simbia> <shot #>            footage from the library's index for what is said over a shot
 //   simbia cuts <video> [from to]                       every sharp change of picture in a clip (calibrates the cut search)
+//   simbia previewcopy <video | project.simbia>         the preview's quick copy of a clip, or of every clip of a project
 //   simbia tempo <audio | project.simbia>               the music's tempo and first downbeat (a project: its beat grid)
 //   simbia covers <project.simbia> <shot #> [--apply]   burned-in text found on a shot by Vision; --apply covers it and saves
 //   simbia words <media> [from to] [--locale en-US] [--hint word]... [--json out]
@@ -42,6 +43,7 @@ usage:
   simbia suggest <project.simbia> <shot #>
   simbia cuts <video> [from to]
   simbia tempo <audio | project.simbia>
+  simbia previewcopy <video | project.simbia>
   simbia covers <project.simbia> <shot #> [--apply]
   simbia words <media> [from to] [--locale en-US] [--hint word]... [--json out]
   simbia workspace init <folder> [--name N] [--brand B] [--key k] [--author A]
@@ -149,6 +151,22 @@ case "colourmatch":                                 // a shot's colour matched t
         project.shots[i].grade = grade
         project.revision += 1; project.savedBy = "claude"
         do { try project.save(to: url); print("saved, revision \(project.revision)") } catch { fail(error.localizedDescription) }
+    }
+
+case "previewcopy":                                 // the preview's quick copy of a clip (or of every clip of a project): made, timed
+    guard args.count >= 2 else { fail("simbia previewcopy <video | project.simbia>") }
+    let files: [URL]
+    if args[1].hasSuffix(".simbia") { let (project, url) = load(args[1]); files = project.previewSources(projectURL: url) }
+    else { files = [URL(fileURLWithPath: args[1])] }
+    let plan = await PreviewProxy.plan(files)
+    for file in files where !plan.contains(file) { print("\(file.lastPathComponent): no copy") }
+    for file in plan {
+        let had = PreviewProxy.ready(for: file) != nil, began = Date()
+        do {
+            let copy = try await PreviewProxy.make(file)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: copy.path)[.size]) as? NSNumber)?.doubleValue ?? 0
+            print(String(format: "%@: %@ %@ (%.1f MB, %.1f s)", file.lastPathComponent, had ? "had" : "made", copy.path, size / 1_000_000, Date().timeIntervalSince(began)))
+        } catch { print("\(file.lastPathComponent): \(error.localizedDescription)") }
     }
 
 case "tempo":                                       // what the timeline's bars are found from
