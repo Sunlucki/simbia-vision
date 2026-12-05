@@ -4,6 +4,12 @@ A native macOS editor for vertical UGC video ads: captions with animated styles,
 timeline, colour, lipstick and keying, sound, and export — plus `simbia`, the same engine as a command-line tool
 for scripts and AI assistants. Interface in English, Russian and French.
 
+![The whole edit on the timeline: shots, voice, captions and the music mini tracks](docs/screenshots/01-editor-overview.jpg)
+
+| Cutting and captions | Music mini tracks on the tempo grid |
+| --- | --- |
+| ![Shots, voice and captions close up](docs/screenshots/02-editing-captions.jpg) | ![Music mini tracks with the tempo grid](docs/screenshots/03-music-tracks.jpg) |
+
 - **What it does:** [docs/FEATURES.md](docs/FEATURES.md) (English) · [docs/FEATURES.ru.md](docs/FEATURES.ru.md) (Russian)
 - **Requirements:** macOS 26, Xcode 26 / Swift 6 toolchain; `ffmpeg` (Homebrew) for audio analysis and some exports.
 - **Build:** `./build-app.sh` → `../Simbia Vision.app` and `../bin/simbia`. `swift build` alone to check that it compiles.
