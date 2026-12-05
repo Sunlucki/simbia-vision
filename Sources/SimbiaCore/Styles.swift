@@ -42,7 +42,9 @@ public struct CaptionStyle: Equatable, Identifiable, Sendable {
 /// How the plain captions (s11, s12) come in: the earlier ads' pop, the same pop word by word as each is
 /// said, rising from below, a plain fade, or karaoke — the whole caption pops up dimmed, the word being said
 /// grows and glows, the words already said stay plain white.
-public enum CaptionEntrance: String, CaseIterable, Sendable { case pop, words, rise, fade, karaoke }
+/// How captions come in. `own`: as the style is designed (each style its own entrance; the plain ones pop) — what a
+/// track without a choice gets, never written to the file.
+public enum CaptionEntrance: String, CaseIterable, Sendable { case own, pop, words, rise, fade, karaoke }
 
 /// What applies to every caption whatever the style: all capitals, italic, accent words on or off, and how
 /// plain captions come in.
@@ -53,9 +55,18 @@ public struct CaptionOptions: Equatable, Sendable {
     public var entrance = CaptionEntrance.pop
     /// The step from one line of a caption to the next, × the style's own (two-line styles and film subtitles).
     public var lineSpacing = 1.0
+    /// The captions' size, × the style's own (1 = as designed): smaller or larger, whatever the style.
+    public var textSize = 1.0
+    /// One size for every caption of the video (`CaptionTrack.sameSize`, worked out by the renderer); nil = each caption
+    /// fits its own width, a short one bigger. Film subtitles have their own fixed size anyway.
+    public var fixedSize: Double?
+    /// Two-line styles break a caption too long for one line after a comma, when both lines fit (`CaptionTrack.commaBreaks`).
+    public var commaBreaks = false
 
-    public init(uppercase: Bool = false, italic: Bool = false, accents: Bool = true, entrance: CaptionEntrance = .pop, lineSpacing: Double = 1) {
+    public init(uppercase: Bool = false, italic: Bool = false, accents: Bool = true, entrance: CaptionEntrance = .pop, lineSpacing: Double = 1,
+                textSize: Double = 1, commaBreaks: Bool = false) {
         self.uppercase = uppercase; self.italic = italic; self.accents = accents; self.entrance = entrance; self.lineSpacing = lineSpacing
+        self.textSize = textSize; self.commaBreaks = commaBreaks
     }
 
     /// What the words' pictures depend on (the entrance only moves them).

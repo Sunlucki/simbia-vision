@@ -136,6 +136,12 @@ enum Keyer {
                                                     y: (s * (H - h) * (1 - py) / 2).rounded() + dy))
         let box = CGRect(x: dx, y: dy, width: (W * s).rounded(), height: (H * s).rounded())
         out = out.cropped(to: box)
+        if let c = t?.corners, c > 0.001 {
+            let radius = min(0.5, c) * min(box.width, box.height)
+            let shape = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+                "inputExtent": CIVector(cgRect: box), "inputRadius": radius, "inputColor": CIColor.white])?.outputImage
+            if let shape { out = out.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: shape]).cropped(to: box) }
+        }
         guard let degrees = t?.rotation, abs(degrees) > 0.01 else { return out }
         // turned about the middle of its box, clockwise as seen (CI's y points up)
         return out.transformed(by: CGAffineTransform(translationX: -box.midX, y: -box.midY)

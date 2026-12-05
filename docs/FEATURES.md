@@ -1,4 +1,4 @@
-# Simbia Captions — features
+# Simbia Vision — features
 
 A native macOS editor for vertical UGC ads (9:16): shots, captions, titles, motion graphics, colour, sound and export in one window, with a project file that Claude can edit at the same time as you. Interface in **English, Russian and French** (menu *Language*).
 

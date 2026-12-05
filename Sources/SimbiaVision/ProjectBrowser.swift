@@ -1,0 +1,555 @@
+import AppKit
+import SimbiaCore
+import SwiftUI
+
+/// A project file of the folder, as its card needs it.
+struct ProjectCard: Identifiable, Equatable, Sendable {
+    var id: String { url.path }
+    let url: URL
+    let name: String
+    /// "VD 12 DEMO AD - HOOK" → 12 and "DEMO AD" (before " - "); nil without a number.
+    let number: Int?
+    /// "VD 5-8 FIRMING - …" is four videos in one project: 5 and 8.
+    let last: Int?
+    let category: String
+    var status: ProjectStatus
+    var tasks: [ProjectTask]
+    let duration: Double
+    let shots: Int
+    let captions: Int
+    /// The first shot's clip and the moment of it the card shows.
+    let poster: URL?
+    let posterAt: Double
+    let modified: Date
+    let revision: Int
+    let savedBy: String
+    /// When the work on it began: its first line in the folder's journal, else the day its file was last written.
+    var started: Date
+
+    init(url: URL, project p: Project, modified: Date) {
+        self.url = url
+        name = url.deletingPathExtension().lastPathComponent
+        let parts = name.split(separator: " ", maxSplits: 2).map(String.init)
+        let numbers = parts.count > 1 && parts[0].uppercased() == "VD" && parts[1].allSatisfy({ $0.isNumber || $0 == "-" || $0 == "–" })
+            ? parts[1].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } : []
+        number = numbers.first
+        last = numbers.count == 2 && numbers[1] > numbers[0] ? numbers[1] : numbers.first
+        let rest = number != nil && parts.count > 2 ? parts[2] : name
+        category = rest.components(separatedBy: " - ").first ?? rest
+        status = ProjectStatus(p.status)
+        tasks = p.tasks ?? []
+        duration = p.duration
+        shots = p.shots.count
+        captions = p.captions.chunks.count
+        let first = p.shots.min { $0.start < $1.start }
+        poster = first.map { Project.resolve($0.src, relativeTo: url) }
+        posterAt = first.map { $0.inPoint + min(0.6, $0.duration / 2) * $0.speed } ?? 0
+        self.modified = modified
+        started = modified
+        revision = p.revision
+        savedBy = p.savedBy
+    }
+
+    /// "12", or "5–8" for a project of several videos.
+    var label: String? { number.map { n in last.map { $0 != n ? "\(n)–\($0)" : "\(n)" } ?? "\(n)" } }
+
+    static func scan(_ folder: URL) -> [ProjectCard] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                                 options: [.skipsHiddenFiles])) ?? []
+        let began = firstEntries(folder)
+        return files.filter { $0.pathExtension == Project.fileExtension && !$0.lastPathComponent.hasPrefix("_") }.compactMap { url in
+            guard let data = try? Data(contentsOf: url), let p = try? JSONDecoder().decode(Project.self, from: data) else { return nil }
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            var card = ProjectCard(url: url, project: p, modified: date)
+            card.started = min(began[url.lastPathComponent] ?? date, date)
+            return card
+        }
+    }
+
+    /// Each project's first line in the folder's journal: the day the work on it began (a file's own dates move with
+    /// every save).
+    private static func firstEntries(_ folder: URL) -> [String: Date] {
+        guard let text = try? String(contentsOf: Journal.url(inFolder: folder), encoding: .utf8) else { return [:] }
+        struct Line: Decodable { let at: Date; let project: String }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var out: [String: Date] = [:]
+        for line in text.split(separator: "\n") {
+            guard let e = try? decoder.decode(Line.self, from: Data(line.utf8)) else { continue }
+            if out[e.project].map({ e.at < $0 }) ?? true { out[e.project] = e.at }
+        }
+        return out
+    }
+
+    /// The batches in the order of the work: the one begun last first; those begun on one day by their numbers, the
+    /// larger first.
+    static func chronological(_ cards: [ProjectCard]) -> [ProjectBatch] {
+        let day = { (b: ProjectBatch) in Calendar.current.startOfDay(for: b.started) }
+        return batches(cards).enumerated().sorted { a, b in
+            day(a.element) != day(b.element) ? day(a.element) > day(b.element) : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// Batches by the day they were begun, the latest day first.
+    static func days(_ batches: [ProjectBatch]) -> [ProjectDay] {
+        var out: [ProjectDay] = []
+        for batch in batches {
+            let day = Calendar.current.startOfDay(for: batch.started)
+            if out.last?.day == day { out[out.count - 1].batches.append(batch) } else { out.append(ProjectDay(day: day, batches: [batch])) }
+        }
+        return out
+    }
+
+    /// The cards in batches as the briefs come: numbers in a row of one kind, at most four numbers each (a second
+    /// version of a video stays with its number); the newest batch first, cards in order inside it.
+    static func batches(_ cards: [ProjectCard]) -> [ProjectBatch] {
+        let numbered = cards.filter { $0.number != nil }.sorted { ($0.number!, $0.name) < ($1.number!, $1.name) }
+        var out: [[ProjectCard]] = []
+        for card in numbered {
+            if let last = out.last?.last, let n = last.number, card.category == last.category,
+               last.last == n, card.last == card.number, card.number! - n <= 1, Set(out[out.count - 1].compactMap(\.number)).union([card.number!]).count <= 4 {
+                out[out.count - 1].append(card)
+            } else { out.append([card]) }
+        }
+        var titled = out.reversed().map { group -> ProjectBatch in
+            let a = group.first!.number!, b = group.last!.last ?? group.last!.number!
+            return ProjectBatch(title: (a == b ? "VD \(a)" : "VD \(a)–\(b)") + " · " + group[0].category, cards: group)
+        }
+        let other = cards.filter { $0.number == nil }.sorted { $0.name < $1.name }
+        if !other.isEmpty { titled.append(ProjectBatch(title: tr("Другие", "Other", "Autres"), cards: other)) }
+        return titled
+    }
+}
+
+struct ProjectBatch: Identifiable {
+    let title: String
+    let cards: [ProjectCard]
+    var id: String { title }
+    /// When the batch was begun: its first project's start.
+    var started: Date { cards.map(\.started).min() ?? .distantPast }
+}
+
+/// The batches begun on one day.
+struct ProjectDay: Identifiable {
+    let day: Date
+    var batches: [ProjectBatch]
+    var id: Date { day }
+
+    /// "Сегодня", "Вчера", "23 ноября" (with the year when it is not this one).
+    var title: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return tr("Сегодня", "Today", "Aujourd’hui") }
+        if calendar.isDateInYesterday(day) { return tr("Вчера", "Yesterday", "Hier") }
+        let same = calendar.component(.year, from: day) == calendar.component(.year, from: Date())
+        return day.formatted(same ? .dateTime.day().month(.wide) : .dateTime.day().month(.wide).year())
+    }
+}
+
+extension ProjectStatus {
+    var colour: Color {
+        switch self {
+        case .new: Color(red: 0.62, green: 0.45, blue: 1.0)
+        case .review: Color(red: 1.0, green: 0.76, blue: 0.2)
+        case .done: Color(red: 0.24, green: 0.8, blue: 0.4)
+        }
+    }
+
+    /// The status's name in the interface's language (`name` is the Russian one the journal writes).
+    var title: String {
+        switch self {
+        case .new: tr("Новый", "New", "Nouveau")
+        case .review: tr("На проверке", "In review", "En vérification")
+        case .done: tr("Готово", "Done", "Terminé")
+        }
+    }
+
+    /// Short, for the status buttons.
+    var short: String { self == .review ? tr("Проверка", "Review", "Vérification") : title }
+
+    func count(_ n: Int) -> String {
+        switch self {
+        case .new: tr(ruPlural(n, "новый", "новых", "новых"), "\(n) new", n > 1 ? "\(n) nouveaux" : "\(n) nouveau")
+        case .review: tr("\(n) на проверке", "\(n) in review", "\(n) en vérification")
+        case .done: tr("\(n) сдано", "\(n) done", n > 1 ? "\(n) terminés" : "\(n) terminé")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .new: "sparkles"
+        case .review: "eye"
+        case .done: "checkmark"
+        }
+    }
+}
+
+extension Job {
+    func openBrowser() {
+        saveIfChanged()
+        flushJournal()
+        player.pause()
+        withAnimation(Theme.settle) { browserOpen = true }
+    }
+
+    func closeBrowser() { withAnimation(Theme.settle) { browserOpen = false } }
+
+    /// A change to a project's status or list. The open project changes in the editor (and saves as usual); any other
+    /// is rewritten on disk as a new revision, with a journal entry.
+    func updateProject(_ url: URL, _ change: (inout Project) -> Void) {
+        if url.standardizedFileURL == projectURL?.standardizedFileURL, var p = project {
+            change(&p)
+            project = p
+            saveIfChanged()
+            flushJournal()
+            return
+        }
+        guard let data = try? Data(contentsOf: url), let old = try? JSONDecoder().decode(Project.self, from: data) else { return }
+        var p = old
+        change(&p)
+        guard p != old else { return }
+        p.revision = old.revision + 1
+        p.savedBy = "app"
+        guard let out = try? p.encoded(), (try? out.write(to: url, options: .atomic)) != nil else {
+            show(t("Не удалось записать \(url.lastPathComponent)", "Could not write \(url.lastPathComponent)", "Impossible d’écrire \(url.lastPathComponent)"), isError: true)
+            return
+        }
+        let changes = p.changes(from: old)
+        if !changes.isEmpty {
+            Journal.append(JournalEntry(project: url.lastPathComponent, revision: p.revision, by: "app", changes: changes),
+                           inFolder: url.deletingLastPathComponent())
+        }
+    }
+}
+
+/// Every project of the folder over the whole window, by batch. Green with a tick — delivered; yellow — made, to be
+/// checked; violet — still to make. A click shows the project's list (done / left) and its journal; a double click,
+/// or «Открыть», switches to it.
+struct ProjectBrowser: View {
+    @ObservedObject var job: Job
+    @State private var cards: [ProjectCard] = []
+    @State private var loading = true
+    @State private var filter: ProjectStatus?
+    @State private var search = ""
+    @State private var picked: String?
+
+    /// The open project, or on the start screen the last one opened.
+    private var current: URL? { job.projectURL ?? job.recentProjects.first }
+    /// The open project's workspace or folder; on the start screen the workspace in use, else the last project's folder.
+    private var folder: URL? {
+        if let p = job.projectURL { return Workspace.find(near: p)?.projects ?? p.deletingLastPathComponent() }
+        return job.workspace?.projects ?? current?.deletingLastPathComponent()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(Theme.rowStroke)
+            HStack(spacing: 0) {
+                grid
+                if let card = cards.first(where: { $0.id == picked }) {
+                    Divider().overlay(Theme.rowStroke)
+                    ProjectDetail(job: job, card: card, reload: { Task { await load() } }).frame(width: 380).id(card.id)
+                }
+            }
+        }
+        .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let folder else { loading = false; return }
+        cards = await Task.detached(priority: .userInitiated) { ProjectCard.scan(folder) }.value
+        loading = false
+        if picked == nil { picked = current?.path }
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.t("Проекты", "Projects", "Projets")).font(.system(size: 22, weight: .bold)).foregroundStyle(Theme.text)
+                Text(folder?.path ?? "").font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.head)
+            }
+            Spacer()
+            chip(nil, job.t("Все", "All", "Tous"), cards.count, Color.white)
+            ForEach(ProjectStatus.allCases, id: \.self) { s in chip(s, s.title, cards.filter { $0.status == s }.count, s.colour) }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
+                TextField(job.t("Поиск…", "Search…", "Rechercher…"), text: $search).textFieldStyle(.plain).foregroundStyle(Theme.text)
+            }
+            .padding(.horizontal, 12).frame(width: 200, height: 34)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            Button { job.closeBrowser() } label: {
+                Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.text)
+                    .frame(width: 34, height: 34).background(Color.white.opacity(0.1), in: Circle())
+            }
+            .buttonStyle(BouncyButtonStyle())
+            .keyboardShortcut(.cancelAction)
+            .help(job.t("Закрыть · Esc", "Close · Esc", "Fermer · Esc"))
+        }
+        .padding(.horizontal, 24).padding(.vertical, 16)
+    }
+
+    private func chip(_ status: ProjectStatus?, _ title: String, _ count: Int, _ colour: Color) -> some View {
+        let on = filter == status
+        return Button { withAnimation(Theme.snappy) { filter = status } } label: {
+            HStack(spacing: 7) {
+                if status != nil { Circle().fill(colour).frame(width: 8, height: 8) }
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+                Text("\(count)").font(.system(size: 12).monospacedDigit()).opacity(0.6)
+            }
+            .padding(.horizontal, 12).frame(height: 30)
+            .foregroundStyle(on ? Color.black : Theme.text)
+            .background(on ? colour : Color.white.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(BouncyButtonStyle())
+    }
+
+    private var grid: some View {
+        let words = search.lowercased().split(separator: " ").map(String.init)
+        let shown = cards.filter { c in (filter == nil || c.status == filter) && words.allSatisfy { c.name.lowercased().contains($0) } }
+        return ScrollView {
+            if loading {
+                ProgressView().controlSize(.small).padding(40)
+            } else if shown.isEmpty {
+                Text(job.t("Нет проектов", "No projects", "Aucun projet")).foregroundStyle(Theme.muted).padding(40)
+            } else {
+                // in the order of the work, day by day: a row per batch (as on the start screen), a square per video
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(ProjectCard.days(ProjectCard.chronological(shown))) { day in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Text(day.title).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+                                let all = day.batches.flatMap(\.cards)
+                                ForEach(ProjectStatus.allCases, id: \.self) { s in
+                                    let n = all.filter { $0.status == s }.count
+                                    if n > 0 { Text(s.count(n)).font(.system(size: 11, weight: .semibold)).foregroundStyle(s.colour) }
+                                }
+                                Rectangle().fill(Theme.rowStroke).frame(height: 1)
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 10, alignment: .topLeading)], alignment: .leading, spacing: 10) {
+                                ForEach(day.batches) { batch in row(batch) }
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// A batch as a row: its numbers, kind and statuses on the left, a square per video on the right. A click picks a
+    /// video (its list and journal open beside), a double click opens it.
+    private func row(_ batch: ProjectBatch) -> some View {
+        let first = batch.cards[0]
+        let parts = first.name.split(separator: " ", maxSplits: 2).map(String.init)
+        let kind = first.number == nil ? "" : (parts.count > 2 ? parts[2] : first.category).replacingOccurrences(of: " - ", with: " · ")
+        let lit = batch.cards.contains { $0.id == picked }
+        return HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(batch.title.components(separatedBy: " · ")[0])
+                    .font(.system(size: 14, weight: .bold).monospacedDigit()).foregroundStyle(Theme.text).lineLimit(1)
+                if !kind.isEmpty { Text(kind).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted).lineLimit(1) }
+                HStack(spacing: 8) {
+                    ForEach(ProjectStatus.allCases, id: \.self) { s in
+                        let n = batch.cards.filter { $0.status == s }.count
+                        if n > 0 { Text(s.count(n)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(s.colour).lineLimit(1) }
+                    }
+                }
+            }
+            .padding(.leading, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(batch.cards.prefix(8)) { card in
+                ProjectTile(job: job, card: card, selected: picked == card.id, open: card.url.path == job.projectURL?.path)
+                    .onTapGesture(count: 2) { open(card) }
+                    .onTapGesture { picked = card.id }
+                    .contextMenu {
+                        ForEach(ProjectStatus.allCases, id: \.self) { s in
+                            Button(s.title) { setStatus(card, s) }.disabled(card.status == s)
+                        }
+                        Divider()
+                        Button(job.t("Открыть", "Open", "Ouvrir")) { open(card) }
+                        Button(job.t("Показать в Finder", "Show in Finder", "Afficher dans le Finder")) { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }
+                    }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 64)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(lit ? 0.09 : 0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(lit ? 0.3 : 0.12), lineWidth: 1))
+    }
+
+    private func setStatus(_ card: ProjectCard, _ status: ProjectStatus) {
+        job.updateProject(card.url) { $0.status = status.rawValue }
+        if let i = cards.firstIndex(where: { $0.id == card.id }) { cards[i].status = status }
+    }
+
+    private func open(_ card: ProjectCard) {
+        if card.url.path != job.projectURL?.path { job.openProject(card.url) }
+        job.closeBrowser()
+    }
+}
+
+/// 41.3 → "0:41".
+private func minutes(_ t: Double) -> String { String(format: "%d:%02d", Int(t.rounded()) / 60, Int(t.rounded()) % 60) }
+
+/// A project as a square of its first shot, ringed in its status colour, its number in the corner (a dot: the one open
+/// in the editor).
+private struct ProjectTile: View {
+    @ObservedObject var job: Job
+    let card: ProjectCard
+    let selected: Bool
+    let open: Bool
+    @State private var still: CGImage?
+    private let side: CGFloat = 48
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        ZStack(alignment: .bottomLeading) {
+            card.status.colour.opacity(0.14)
+            if let still {
+                Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill).frame(width: side, height: side)
+            } else if card.shots == 0 {
+                Image(systemName: "doc.badge.plus").font(.system(size: 15, weight: .semibold)).foregroundStyle(card.status.colour.opacity(0.8))
+                    .frame(width: side, height: side)
+            }
+            LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
+            Text(card.label ?? String(card.name.prefix(3)))
+                .font(.system(size: 10.5, weight: .heavy).monospacedDigit()).foregroundStyle(.white).padding(4)
+            if open {
+                Circle().fill(Color.white).frame(width: 8, height: 8).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 1))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(4)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(shape)
+        .overlay(shape.stroke(selected ? Color.white : card.status.colour, lineWidth: selected ? 3 : 1.5))
+        .contentShape(shape)
+        .help(card.name + " · " + card.status.title + (open ? " · " + job.t("открыт", "open", "ouvert") : ""))
+        .task(id: card.id) {
+            if let poster = card.poster { still = await ClipStills.shared.frame(poster, at: card.posterAt) }
+        }
+    }
+}
+
+/// The picked project: its frame, status, what was done and what is left, and the journal of its edits.
+private struct ProjectDetail: View {
+    @ObservedObject var job: Job
+    let card: ProjectCard
+    let reload: () -> Void
+    @State private var still: CGImage?
+    @State private var tasks: [ProjectTask] = []
+    @State private var draft = ""
+    @State private var entries: [JournalEntry] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 14) {
+                    ZStack {
+                        card.status.colour.opacity(0.14)
+                        if let still { Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill) }
+                    }
+                    .frame(width: 120, height: 213)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(card.status.colour, lineWidth: 2))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(card.name).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                        Text("\(minutes(card.duration)) · " + job.t(ruPlural(card.shots, "шот", "шота", "шотов"), "\(card.shots) shots", "\(card.shots) plans") + " · "
+                             + captionCount(job, card.captions))
+                            .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Theme.muted)
+                        Text(job.t("ревизия \(card.revision) · ", "revision \(card.revision) · ", "révision \(card.revision) · ") + (card.savedBy == "app" ? job.t("правил Богдан", "edited by Bogdan", "modifié par Bogdan") : "Claude")
+                             + " · " + card.modified.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Spacer(minLength: 6)
+                        Pill(card.url.path == job.projectURL?.path ? job.t("Открыт", "Open", "Ouvrir") : job.t("Открыть проект", "Open project", "Ouvrir le projet"), primary: true) {
+                            if card.url.path != job.projectURL?.path { job.openProject(card.url) }
+                            job.closeBrowser()
+                        }
+                    }
+                }
+                HStack(spacing: 6) {
+                    ForEach(ProjectStatus.allCases, id: \.self) { s in
+                        let on = card.status == s
+                        Button {
+                            job.updateProject(card.url) { $0.status = s.rawValue }
+                            reload()
+                        } label: {
+                            Label(s.short, systemImage: s.symbol).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                .padding(.horizontal, 10).frame(height: 30).frame(maxWidth: .infinity)
+                                .foregroundStyle(on ? Color.black : Theme.text)
+                                .background(on ? s.colour : Color.white.opacity(0.08), in: Capsule())
+                        }
+                        .buttonStyle(BouncyButtonStyle())
+                    }
+                }
+                section(job.t("Предстоит", "To do", "À faire"), tasks.indices.filter { !tasks[$0].done })
+                HStack(spacing: 8) {
+                    Image(systemName: "plus").foregroundStyle(Theme.muted)
+                    TextField(job.t("Новая задача…", "New task…", "Nouvelle tâche…"), text: $draft)
+                        .textFieldStyle(.plain).foregroundStyle(Theme.text)
+                        .onSubmit {
+                            let text = draft.trimmingCharacters(in: .whitespaces)
+                            guard !text.isEmpty else { return }
+                            tasks.append(ProjectTask(text: text)); draft = ""; save()
+                        }
+                }
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                section(job.t("Сделано", "Done", "Terminé"), tasks.indices.filter { tasks[$0].done })
+                Text(job.t("Журнал правок", "Edit journal", "Journal des modifications")).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+                if entries.isEmpty {
+                    Text(job.t("Пока пусто: сюда попадают правки — твои и Claude", "Empty so far: edits land here — yours and Claude's", "Vide pour l’instant : les modifications arrivent ici — les vôtres et celles de Claude"))
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, e in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Circle().fill(e.by == "app" ? Color(red: 0.35, green: 0.65, blue: 1) : Color(red: 1, green: 0.6, blue: 0.3)).frame(width: 7, height: 7)
+                            Text((e.by == "app" ? job.authorName : "Claude") + " · " + e.at.formatted(date: .abbreviated, time: .shortened))
+                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
+                        }
+                        ForEach(Array(e.changes.enumerated()), id: \.offset) { _, line in
+                            Text("· " + line).font(.system(size: 12)).foregroundStyle(Theme.text.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(18)
+        }
+        .task(id: "\(card.id)|\(card.revision)") {
+            tasks = card.tasks
+            entries = Journal.read(inFolder: card.url.deletingLastPathComponent(), project: card.url.lastPathComponent, limit: 30)
+            if let poster = card.poster { still = await ClipStills.shared.frame(poster, at: card.posterAt) }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ rows: [Int]) -> some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.text)
+                ForEach(rows, id: \.self) { i in
+                    HStack(alignment: .top, spacing: 9) {
+                        Button {
+                            tasks[i].done.toggle(); save()
+                        } label: {
+                            Image(systemName: tasks[i].done ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 15)).foregroundStyle(tasks[i].done ? ProjectStatus.done.colour : Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        Text(tasks[i].text).font(.system(size: 12.5)).foregroundStyle(tasks[i].done ? Theme.muted : Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .contextMenu { Button(job.t("Удалить задачу", "Delete task", "Supprimer la tâche"), role: .destructive) { tasks.remove(at: i); save() } }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        let list = tasks
+        job.updateProject(card.url) { $0.tasks = list.isEmpty ? nil : list }
+        reload()
+    }
+}

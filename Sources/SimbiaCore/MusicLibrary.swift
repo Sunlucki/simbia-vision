@@ -60,7 +60,7 @@ public enum MusicLibrary {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var known: [String: Sound]?
     private static var cacheFile: URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "SimbiaCaptions", directoryHint: .isDirectory)
+        let dir = AppData.caches
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appending(path: "music.json")
     }

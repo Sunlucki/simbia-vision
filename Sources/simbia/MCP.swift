@@ -9,6 +9,11 @@ enum MCPServer {
     static let version = "2025-06-18"
 
     static func run() async {
+        // the session that started this server is gone without closing the pipe (it crashed): don't stay behind
+        let orphan = DispatchSource.makeTimerSource(queue: .global(qos: .background))
+        orphan.schedule(deadline: .now() + 10, repeating: 10, leeway: .seconds(5))
+        orphan.setEventHandler { if getppid() == 1 { exit(0) } }
+        orphan.resume()
         while let line = readLine(strippingNewline: true) {
             guard !line.trimmingCharacters(in: .whitespaces).isEmpty,
                   let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
@@ -39,7 +44,7 @@ enum MCPServer {
     }
 
     static let instructions = """
-    Simbia Captions edits vertical video ads; a workspace is a folder with simbia-workspace.json, its projects \
+    Simbia Vision (formerly Simbia Captions) takes vertical video ads from the moodboard to the final edit; a workspace is a folder with simbia-workspace.json, its projects \
     (.simbia JSON files) and its libraries. Start with workspace_info and list_projects, and read the workspace's \
     CLAUDE.md: it holds the house rules and what to report after each task. The person may have the app open on \
     the same file: it reloads your saves live, and a save is refused when the file changed since you read it. \
@@ -85,6 +90,45 @@ enum MCPServer {
          "inputSchema": schema(["project": projectArg, "output": ["type": "string"], "workspace": workspaceArg], required: ["project"])],
         ["name": "journal", "description": "Who changed which project and what, newest first (by app = the person, by claude = Claude).",
          "inputSchema": schema(["project": ["type": "string", "description": "only this project's file name"], "limit": ["type": "integer"], "workspace": workspaceArg])],
+        ["name": "pipeline_post", "description": "Shows the person a stage of an ad's pipeline in the app (the tabs in the timeline's place): frames, takes or clips to look at, straight from the disk — nothing is uploaded. Items with an id already posted are replaced (changed takes = a new version, the person is asked again), new ones are added, others stay; `replace` makes the stage exactly these items. Times are stamped here. Answers with the stage as saved and any take files that are not on the disk.",
+         "inputSchema": schema(["ad": ["type": "string", "description": "the ad, e.g. \"VD 10\""],
+                                "stage": ["type": "string", "enum": Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue),
+                                          "description": "script, mood, locations, blocking (3D), cast, props, voice, clips, check"],
+                                "name": ["type": "string", "description": "a short line under the tab, e.g. what this version is"],
+                                "summary": ["type": "string", "description": "script stage: the story in 3–5 short sentences, shown at the top of the script above the scenes (with items: [] it is added to a script already posted, nothing else changes)"],
+                                "items": ["type": "array", "description": "what to look at",
+                                          "items": ["type": "object", "properties": [
+                                            "id": ["type": "string", "description": "stays the same across versions, e.g. \"s1-kitchen\""],
+                                            "scene": ["type": "string", "description": "\"S1\" or \"S1–S8\""],
+                                            "label": ["type": "string"],
+                                            "kind": ["type": "string", "enum": ["image", "video", "audio"]],
+                                            "takes": ["type": "array", "items": ["type": "object", "properties": [
+                                                "id": ["type": "string"], "path": ["type": "string", "description": "absolute, or from the workspace's folder"],
+                                                "label": ["type": "string"],
+                                                "group": ["type": "string", "description": "the tab of the card this take is on. Cast and locations: sheets go on their own tab — give them group \"Листы\" (faces and the place itself need none). Each tab is marked on its own, and adding or replacing one tab's takes leaves the other tabs' marks standing — so never post sheets as cards of their own"],
+                                                "set": ["type": "string", "description": "on a tab that asks for several choices (a character's sheets: before, after, each outfit), the choice this take is a variant of, e.g. \"до\", \"дом\". The takes of one set are the alternatives; the person picks and marks every set on its own, and pipeline_read returns them as the tab's `choices`. Without it the set is read from the label: \"до · 1\" and \"до · 2\" are the set \"до\""]], "required": ["id", "path"]]],
+                                            "pick": ["type": "string", "description": "the take you recommend"],
+                                            "note": ["type": "string", "description": "what changed in this version, plain words"],
+                                            "about": ["type": "string", "description": "who or what this is, a line or two, shown under the row of cards — always for the cast (age, looks, manner) and the moodboard (the place, the light, the mood)"],
+                                            "role": ["type": "string", "description": "cast: what they do in the story; moodboard: what happens in the scene"],
+                                            "links": ["type": "array", "description": "what it is tied to — other items of this stage (cast: husband, friend; moodboard: the same place later, the scene it answers)",
+                                                      "items": ["type": "object", "properties": ["to": ["type": "string", "description": "the other item's id"],
+                                                                                                 "how": ["type": "string", "description": "e.g. муж, дочь, подруга"]], "required": ["to"]]],
+                                            "hide": ["type": "boolean"]], "required": ["id", "takes"]]],
+                                "replace": ["type": "boolean"], "workspace": workspaceArg], required: ["ad", "stage", "items"])],
+        ["name": "pipeline_read", "description": "What the person decided in the app about an ad's pipeline: per stage how many items wait, whether the stage is confirmed, and each item's mark (good / fix / reject), note, chosen take and moment. Reading marks the stages as picked up (the app shows it). A mark made on an earlier version of an item is not returned. A tab with pairs of variants (takes with a `set`, or labels like \"дом · 1\" / \"дом · 2\") is decided pair by pair: the tab carries `choices` — per set its mark, note and the take chosen — and the tab's own mark is `waiting` until every pair is marked. An item with tabs (takes with a `group`, e.g. a character's faces and sheets) also has `tabs`: each tab's own mark — the item's own `mark` is its first tab's.",
+         "inputSchema": schema(["ad": ["type": "string"], "stage": ["type": "string", "description": "only this stage"], "workspace": workspaceArg], required: ["ad"])],
+        ["name": "blocking_dress", "description": "Dresses a person of an ad's 3D stage exactly as the brief says, piece by piece, by measures from 0 to 1 (the app shows it at once). Without `wear`: lists the scenes, their people and what each wears now. A piece left out of `wear` is not worn; `wear: {}` undresses. Clothes are painted on a low-poly figure (close-fitting), a skirt is a shape of its own.",
+         "inputSchema": schema(["ad": ["type": "string"], "person": ["type": "string", "description": "the person's name or id"],
+                                "scene": ["type": "string", "description": "the scene's name or id; default: every scene the person is in"],
+                                "wear": ["type": "object", "properties": [
+                                    "top": ["type": "object", "description": "color \"#RRGGBB\"; sleeve 0 none · 0.25 short · 0.5 elbow · 0.75 three-quarter · 1 wrist; neck 0 turtleneck · 0.25 round · 1 deep; vee true = V neck, false = scoop; length 0 under the bust · 0.4 waist · 1 over the hips"],
+                                    "bottom": ["type": "object", "description": "color; skirt true/false; length — trousers: 0 briefs · 0.17 shorts · 0.45 knee · 0.75 capri · 1 ankle; skirt: 0 mini · 0.32 knee · 0.6 midi · 1 floor; rise 0 low · 0.5 waist · 1 high; flare (skirt) 0 straight · 1 full. A dress = a top and a skirt of one colour."],
+                                    "layer": ["type": "object", "description": "worn open over the top (cardigan, jacket, robe): color; sleeve as the top's; length 0 waist · 0.2 hips · 0.4 mid-thigh · 0.65 knee · 1 ankle (from mid-thigh down it hangs as its own shape, like a skirt); open 0 closed · 1 wide open"],
+                                    "shoes": ["type": "object", "description": "color; height 0 low shoe · 0.4 ankle boot · 1 to the knee. Left out = barefoot."]]],
+                                "skin": ["type": "string", "description": "the skin's colour \"#RRGGBB\" (or light, dark, mannequin)"],
+                                "hairColor": ["type": "string", "description": "the hair's colour \"#RRGGBB\""],
+                                "workspace": workspaceArg], required: ["ad"])],
         ["name": "suggest_footage", "description": "The footage index's best moments for what is said over a shot (needs the workspace's footage index).",
          "inputSchema": schema(["project": projectArg, "shot": ["type": "integer", "description": "the shot's place in time order, from 0"], "workspace": workspaceArg], required: ["project", "shot"])],
         ["name": "words", "description": "What the Mac hears in a video or sound file, word by word with times.",
@@ -214,6 +258,107 @@ enum MCPServer {
             let entries = Journal.read(inFolder: w.projects, project: a["project"] as? String, limit: (a["limit"] as? Int) ?? 30)
             let f = ISO8601DateFormatter()
             return (text(json(entries.map { ["at": f.string(from: $0.at), "project": $0.project, "revision": $0.revision, "by": $0.by, "changes": $0.changes] })), false)
+
+        case "pipeline_post":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let ad = a["ad"] as? String, !Pipeline.slug(ad).isEmpty, let stage = (a["stage"] as? String).flatMap(Pipeline.Stage.init(rawValue:)), stage != .edit,
+                  let raw = a["items"], let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let items = try? JSONDecoder().decode([Pipeline.Item].self, from: data) else {
+                return (text("ad, stage (one of \(Pipeline.Stage.allCases.filter { $0 != .edit }.map(\.rawValue).joined(separator: ", "))) and items [{id, takes:[{id, path}]}] are needed"), true)
+            }
+            do {
+                let posted = try Pipeline.post(stage: stage, name: a["name"] as? String, summary: a["summary"] as? String, items: items, replace: a["replace"] as? Bool ?? false, root: w.root, ad: ad)
+                var lines = ["\(Pipeline.slug(ad)) · \(stage.rawValue): \(posted.file.items.count) item(s), "
+                             + posted.file.items.map { "\($0.id) v\($0.version)" }.joined(separator: ", ")]
+                if !posted.missing.isEmpty { lines.append("NOT ON THE DISK (the app shows them empty): " + posted.missing.joined(separator: ", ")) }
+                return (text(lines.joined(separator: "\n")), !posted.missing.isEmpty)
+            } catch { return (text(error.localizedDescription), true) }
+
+        case "pipeline_read":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let named = a["ad"] as? String, !Pipeline.slug(named).isEmpty else { return (text("ad is needed"), true) }
+            let ad = Pipeline.known(named, root: w.root)
+            let board = Pipeline.load(root: w.root, ad: ad)
+            let only = (a["stage"] as? String).flatMap(Pipeline.Stage.init(rawValue:))
+            let stages = Pipeline.Stage.allCases.filter { board.stages[$0] != nil && (only == nil || only == $0) }
+            let f = ISO8601DateFormatter()
+            let out: [[String: Any]] = stages.map { stage in
+                let items: [[String: Any]] = board.items(stage).map { item in
+                    var row: [String: Any] = ["id": item.id, "version": item.version]
+                    if let m = board.mark(item) {
+                        row["mark"] = m.mark.rawValue; row["note"] = m.note; row["at"] = f.string(from: m.at)
+                        if let take = m.take { row["take"] = take }
+                        if let t = m.t { row["t"] = t }
+                    } else { row["mark"] = "waiting" }
+                    // a card with tabs (faces and sheets, a place and its sheets) is decided tab by tab
+                    // (and a tab with several choices — pairs of variants — choice by choice)
+                    if item.tabs.count > 1 || item.sets(of: item.tabs[0]).count > 1 {
+                        row["tabs"] = item.tabs.map { tab -> [String: Any] in
+                            let sets = item.sets(of: tab)
+                            var t: [String: Any] = ["tab": tab.isEmpty ? "main" : tab, "version": item.version(of: tab)]
+                            func fill(_ row: inout [String: Any], _ m: Pipeline.Mark?) {
+                                row["mark"] = m?.mark.rawValue ?? "waiting"
+                                if let m { row["note"] = m.note; row["at"] = f.string(from: m.at); if let take = m.take { row["take"] = take } }
+                            }
+                            if sets.count > 1 {
+                                t["mark"] = board.verdict(item, tab: tab)?.rawValue ?? "waiting"
+                                t["choices"] = sets.map { set -> [String: Any] in
+                                    var c: [String: Any] = ["set": set, "takes": item.takes.filter { $0.tab == tab && $0.choice == set }.map(\.id)]
+                                    fill(&c, board.mark(item, tab: tab, set: set))
+                                    return c
+                                }
+                            } else { fill(&t, board.mark(item, tab: tab)) }
+                            return t
+                        }
+                    }
+                    return row
+                }
+                var row: [String: Any] = ["stage": stage.rawValue, "waiting": board.waiting(stage), "confirmed": board.done(stage), "items": items]
+                if let at = board.state.confirmed[stage.rawValue] { row["confirmedAt"] = f.string(from: at) }
+                return row
+            }
+            Pipeline.acknowledge(stages, root: w.root, ad: ad)
+            return (text(json(["ad": board.ad, "stages": out])), false)
+
+        case "blocking_dress":
+            guard let w = needWorkspace() else { return noWorkspace }
+            guard let named = a["ad"] as? String, !Pipeline.slug(named).isEmpty else { return (text("ad is needed"), true) }
+            let ad = Pipeline.known(named, root: w.root)
+            guard var file = BlockingScene.load(root: w.root, ad: ad) else { return (text("\(Pipeline.slug(ad)) has no 3D scenes yet — the person makes them in the app's 3D tab"), true) }
+            func listing() -> String {
+                json(file.scenes.map { scene in
+                    ["scene": scene.name, "id": scene.id, "people": scene.people.map { p -> [String: Any] in
+                        var row: [String: Any] = ["name": p.name, "id": p.id, "model": p.model ?? "female", "skin": p.skin ?? "light"]
+                        if let c = p.hairColor { row["hairColor"] = c }
+                        if let wear = p.clothes, let data = try? JSONEncoder().encode(wear), let object = try? JSONSerialization.jsonObject(with: data) { row["wear"] = object }
+                        return row
+                    }] as [String: Any]
+                })
+            }
+            let skin = a["skin"] as? String, hairColour = a["hairColor"] as? String
+            guard a["wear"] != nil || skin != nil || hairColour != nil else { return (text(listing()), false) }
+            var wear: BlockingScene.Wear?
+            if let raw = a["wear"] {
+                guard let data = try? JSONSerialization.data(withJSONObject: raw), let read = try? JSONDecoder().decode(BlockingScene.Wear.self, from: data) else {
+                    return (text("wear is {top, bottom, layer, shoes}"), true)
+                }
+                wear = read
+            }
+            guard let who = a["person"] as? String else { return (text("person is needed"), true) }
+            let only = a["scene"] as? String
+            var dressed: [String] = []
+            for i in file.scenes.indices where only == nil || file.scenes[i].id == only || file.scenes[i].name.caseInsensitiveCompare(only ?? "") == .orderedSame {
+                for k in file.scenes[i].objects.indices where file.scenes[i].objects[k].kind == .person
+                    && (file.scenes[i].objects[k].id == who || file.scenes[i].objects[k].name.caseInsensitiveCompare(who) == .orderedSame) {
+                    if let wear { file.scenes[i].objects[k].wear = wear; file.scenes[i].objects[k].outfit = nil }
+                    if let skin { file.scenes[i].objects[k].skin = skin }
+                    if let hairColour { file.scenes[i].objects[k].hairColor = hairColour }
+                    dressed.append("\(file.scenes[i].name) · \(file.scenes[i].objects[k].name)")
+                }
+            }
+            guard !dressed.isEmpty else { return (text("no person «\(who)» there. The people:\n" + listing()), true) }
+            do { try file.save(root: w.root, ad: ad) } catch { return (text(error.localizedDescription), true) }
+            return (text("dressed: " + dressed.joined(separator: ", ")), false)
 
         case "suggest_footage":
             guard let url = projectURL() else { return noProject }

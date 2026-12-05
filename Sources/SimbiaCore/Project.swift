@@ -23,10 +23,13 @@ public struct Project: Codable, Equatable, Sendable {
     /// `transform` (`Shot.cutout`) is laid over the picture under it instead — its screen cut out, made smaller, moved.
     public var layers: [Shot] = []
     public var audio: [AudioClip] = []
+    /// The music's mini tracks (loops, risers, effects), top to bottom: a music or effect clip plays on the one its
+    /// `lane` names, at that track's level on top of its own. nil = the one music track of before.
+    public var lanes: [SoundLane]?
     public var overlays: [OverlayClip] = []
     public var captions = CaptionTrack()
     public var titles: [TitleItem] = []
-    /// Which animated emoji set plays the titles' emoji: a folder in Application Support/Simbia Captions/Emoji
+    /// Which animated emoji set plays the titles' emoji: a folder in Application Support/Simbia Vision/Emoji
     /// ("noto" — Google, CC BY 4.0; "telegram" — personal use only). nil = "noto".
     public var emojiPack: String?
     /// The colour style over every shot. nil = none.
@@ -52,6 +55,9 @@ public struct Project: Codable, Equatable, Sendable {
     /// What the video is for, in a few plain lines — written by Claude from the card, shown full screen by a click on
     /// the project's name.
     public var brief: ProjectBrief?
+    /// Where the hook ends and the body of the video begins, s on the edit's clock (the strip under the shots shows
+    /// the two parts). nil = the video has no hook.
+    public var hookEnd: Double?
 
     public init() {}
 
@@ -67,6 +73,7 @@ public struct Project: Codable, Equatable, Sendable {
         shots = try c.value(.shots, d.shots)
         layers = try c.value(.layers, d.layers)
         audio = try c.value(.audio, d.audio)
+        lanes = try c.decodeIfPresent([SoundLane].self, forKey: .lanes)
         overlays = try c.value(.overlays, d.overlays)
         captions = try c.value(.captions, d.captions)
         titles = try c.value(.titles, d.titles)
@@ -82,6 +89,7 @@ public struct Project: Codable, Equatable, Sendable {
         status = try c.decodeIfPresent(String.self, forKey: .status)
         tasks = try c.decodeIfPresent([ProjectTask].self, forKey: .tasks)
         brief = try c.decodeIfPresent(ProjectBrief.self, forKey: .brief)
+        hookEnd = try c.decodeIfPresent(Double.self, forKey: .hookEnd)
         Self.fillIDs(&shots, "s")
         Self.fillIDs(&layers, "v")
         Self.fillIDs(&audio, "a")
@@ -204,13 +212,25 @@ public struct BeatGrid: Codable, Equatable, Sendable {
     public var offset = 0.0
     /// The music clip it was found from (`Project.beatSignature`); nil = set by hand or by a script.
     public var source: String?
+    /// Set by hand in the app (the tempo's window): the bars stay as set whatever music is laid — loops and stems
+    /// of a session made at this tempo all sit on one grid.
+    public var fixed = false
 
-    public init(bpm: Double = 120, offset: Double = 0, source: String? = nil) { self.bpm = bpm; self.offset = offset; self.source = source }
+    enum CodingKeys: String, CodingKey { case bpm, offset, source, fixed }
+
+    public init(bpm: Double = 120, offset: Double = 0, source: String? = nil, fixed: Bool = false) { self.bpm = bpm; self.offset = offset; self.source = source; self.fixed = fixed }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bpm = try c.value(.bpm, 120.0)
         offset = try c.value(.offset, 0.0)
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        fixed = try c.value(.fixed, false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(bpm, forKey: .bpm); try c.encode(offset, forKey: .offset); try c.encodeIfPresent(source, forKey: .source)
+        if fixed { try c.encode(true, forKey: .fixed) }
     }
 
     public var beat: Double { 60 / max(bpm, 1) }
@@ -218,6 +238,12 @@ public struct BeatGrid: Codable, Equatable, Sendable {
     /// The nearest beat to `time`.
     public func snap(_ time: Double) -> Double {
         offset + ((time - offset) / beat).rounded() * beat
+    }
+
+    /// The nearest line of a grid `step` beats wide (4 = bars, 1 = beats, 0.5, 0.25).
+    public func snap(_ time: Double, step: Double) -> Double {
+        let width = beat * max(step, 0.0625)
+        return offset + ((time - offset) / width).rounded() * width
     }
 }
 
@@ -287,7 +313,7 @@ public struct Shot: Codable, Equatable, Identifiable, Sendable {
         guard let i = keys.firstIndex(where: { $0.t >= t }) else { return (last.scale, last.panX, last.panY) }
         let a = keys[i - 1], b = keys[i]
         let u = Bend.apply(b.t - a.t > 0.0001 ? (t - a.t) / (b.t - a.t) : 1, a.ease ?? 0)
-        let e = u * u * (3 - 2 * u)
+        let e = a.linear == true ? u : u * u * (3 - 2 * u)
         return (a.scale + (b.scale - a.scale) * e, a.panX + (b.panX - a.panX) * e, a.panY + (b.panY - a.panY) * e)
     }
 
@@ -449,11 +475,13 @@ public struct LayerTransform: Codable, Equatable, Sendable {
     public var x = 0.0
     public var y = 0.0
     public var rotation = 0.0
+    /// Rounded corners: the radius as a share of the box's shorter side (0 = square, 0.5 = fully round ends).
+    public var corners = 0.0
 
-    enum CodingKeys: String, CodingKey { case scale, x, y, rotation }
+    enum CodingKeys: String, CodingKey { case scale, x, y, rotation, corners }
 
-    public init(scale: Double = 1, x: Double = 0, y: Double = 0, rotation: Double = 0) {
-        self.scale = scale; self.x = x; self.y = y; self.rotation = rotation
+    public init(scale: Double = 1, x: Double = 0, y: Double = 0, rotation: Double = 0, corners: Double = 0) {
+        self.scale = scale; self.x = x; self.y = y; self.rotation = rotation; self.corners = corners
     }
 
     public init(from decoder: Decoder) throws {
@@ -462,6 +490,7 @@ public struct LayerTransform: Codable, Equatable, Sendable {
         x = try c.value(.x, 0.0)
         y = try c.value(.y, 0.0)
         rotation = try c.value(.rotation, 0.0)
+        corners = try c.value(.corners, 0.0)
     }
 
     /// `rotation` is written only when the video is turned.
@@ -469,9 +498,10 @@ public struct LayerTransform: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(scale, forKey: .scale); try c.encode(x, forKey: .x); try c.encode(y, forKey: .y)
         if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+        if corners != 0 { try c.encode(corners, forKey: .corners) }
     }
 
-    public var isIdentity: Bool { abs(scale - 1) < 0.0005 && abs(x) < 0.01 && abs(y) < 0.01 && abs(rotation) < 0.01 }
+    public var isIdentity: Bool { abs(scale - 1) < 0.0005 && abs(x) < 0.01 && abs(y) < 0.01 && abs(rotation) < 0.01 && corners < 0.001 }
 
     /// The box the picture fills before it is turned, stage px (1080 wide, y down) on a stage `height` tall.
     public func box(stageHeight height: Double = 1920) -> CGRect {
@@ -519,6 +549,9 @@ public struct CropKey: Codable, Equatable, Sendable {
     public var panY: Double
     /// How the move from this key to the next one runs (`Bend`): above 0 most of it early, below 0 late; nil = even.
     public var ease: Double?
+    /// The run to the next key is even, with no slowing at either end: a path that follows something (`FaceTrack`),
+    /// where the frame must not stop at every key. nil = eased, as a key set by hand.
+    public var linear: Bool?
 
     public init(t: Double, scale: Double, panX: Double, panY: Double) {
         self.t = t; self.scale = scale; self.panX = panX; self.panY = panY
@@ -573,6 +606,8 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
     /// the length on the edit; it plays `duration · speed` of the source from `inPoint`. A sped shot's own sound has
     /// the shot's speed.
     public var speed = 1.0
+    /// Which of the music's mini tracks it plays on (`Project.lanes`), from 0. The voice has none.
+    public var lane = 0
 
     /// Where in its source the clip is at `time` on the edit.
     public func source(at time: Double) -> Double { inPoint + (time - start) * speed }
@@ -586,7 +621,7 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         ("pause", "Лишняя пауза", "Pause too long"), ("redo", "Переозвучить", "Record again"),
     ]
 
-    enum CodingKeys: String, CodingKey { case id, role, src, start, inPoint = "in", duration, gain, duck, sidechain, fadeIn, fadeOut, fadeInCurve, fadeOutCurve, label, issues, note, unlinked, speed }
+    enum CodingKeys: String, CodingKey { case id, role, src, start, inPoint = "in", duration, gain, duck, sidechain, fadeIn, fadeOut, fadeInCurve, fadeOutCurve, label, issues, note, unlinked, speed, lane }
 
     public init(id: String, role: Role, src: String, start: Double = 0, inPoint: Double = 0,
                 duration: Double? = nil, gain: Double = 1, duck: Bool = false,
@@ -615,6 +650,7 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         unlinked = try c.value(.unlinked, false)
         speed = max(0.05, try c.value(.speed, 1.0))                  // 0 or below would never move on
+        lane = max(0, try c.value(.lane, 0))
     }
 
     /// Unmarked clips are written as before (no empty `issues`, no `unlinked` while hooked).
@@ -631,6 +667,61 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         if let note, !note.isEmpty { try c.encode(note, forKey: .note) }
         if unlinked { try c.encode(true, forKey: .unlinked) }
         if speed != 1 { try c.encode(speed, forKey: .speed) }
+        if lane != 0 { try c.encode(lane, forKey: .lane) }
+    }
+}
+
+/// One of the music's mini tracks: its name and its level over the clips on it.
+public struct SoundLane: Codable, Equatable, Sendable {
+    public static let most = 10
+    public var name: String?
+    /// Linear gain on top of each clip's own: 1 = as the clips are.
+    public var gain = 1.0
+    public var mute = false
+    /// While any track is solo, only the solo ones sound.
+    public var solo = false
+
+    enum CodingKeys: String, CodingKey { case name, gain, mute, solo }
+
+    public init(name: String? = nil, gain: Double = 1, mute: Bool = false, solo: Bool = false) {
+        self.name = name; self.gain = gain; self.mute = mute; self.solo = solo
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        gain = max(0, try c.value(.gain, 1.0))
+        mute = try c.value(.mute, false)
+        solo = try c.value(.solo, false)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(name, forKey: .name); try c.encode(gain, forKey: .gain)
+        if mute { try c.encode(true, forKey: .mute) }
+        if solo { try c.encode(true, forKey: .solo) }
+    }
+}
+
+extension Project {
+    /// How many mini tracks the music has (one when none are set).
+    public var laneCount: Int { max(1, lanes?.count ?? 1, (audio.filter { $0.role != .voice }.map(\.lane).max() ?? 0) + 1) }
+
+    /// The level a mini track puts on its clips: its own gain, nothing while it is muted or another one is solo.
+    public func laneLevel(_ index: Int) -> Double {
+        guard let lanes, !lanes.isEmpty else { return 1 }
+        let lane = index < lanes.count ? lanes[index] : SoundLane()
+        if lane.mute || (lanes.contains(where: \.solo) && !lane.solo) { return 0 }
+        return lane.gain
+    }
+
+    /// The sound as it is mixed: every music and effect clip at its own level times its mini track's.
+    public var mixedAudio: [AudioClip] {
+        guard let lanes, !lanes.isEmpty else { return audio }
+        return audio.map { clip in
+            guard clip.role != .voice else { return clip }
+            var c = clip; c.gain = clip.gain * laneLevel(clip.lane); return c
+        }
     }
 }
 
@@ -730,8 +821,15 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
     public var entrance: CaptionEntrance?
     /// The step between a caption's lines, × the style's own (1 = as designed).
     public var lineSpacing = 1.0
+    /// The captions' size, × the style's own (1 = as designed).
+    public var textSize = 1.0
+    /// Every caption the same size — the size the widest of them fits at — instead of each its own (short ones bigger).
+    public var sameSize = false
+    /// Two-line styles: a caption too long for one line breaks after a comma (or a full stop) when both lines fit that
+    /// way, instead of wherever the first line fills up.
+    public var commaBreaks = false
 
-    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing }
+    enum CodingKeys: String, CodingKey { case style, chunks, legacy, uppercase, italic, accents, entrance, lineSpacing, textSize, sameSize, commaBreaks }
 
     public init() {}
     public init(from decoder: Decoder) throws {
@@ -742,8 +840,11 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         uppercase = try c.value(.uppercase, false)
         italic = try c.value(.italic, false)
         accents = try c.value(.accents, true)
-        entrance = try c.decodeIfPresent(String.self, forKey: .entrance).flatMap(CaptionEntrance.init(rawValue:))
+        entrance = try c.decodeIfPresent(String.self, forKey: .entrance).flatMap(CaptionEntrance.init(rawValue:)).flatMap { $0 == .own ? nil : $0 }
         lineSpacing = try c.value(.lineSpacing, 1.0)
+        textSize = try c.value(.textSize, 1.0)
+        sameSize = try c.value(.sameSize, false)
+        commaBreaks = try c.value(.commaBreaks, false)
         Project.fillIDs(&chunks, "c")
     }
 
@@ -758,10 +859,14 @@ public struct CaptionTrack: Codable, Equatable, Sendable {
         if !accents { try c.encode(false, forKey: .accents) }
         if let entrance { try c.encode(entrance.rawValue, forKey: .entrance) }
         if lineSpacing != 1 { try c.encode(lineSpacing, forKey: .lineSpacing) }
+        if textSize != 1 { try c.encode(textSize, forKey: .textSize) }
+        if sameSize { try c.encode(true, forKey: .sameSize) }
+        if commaBreaks { try c.encode(true, forKey: .commaBreaks) }
     }
 
     public var options: CaptionOptions {
-        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .pop, lineSpacing: lineSpacing)
+        CaptionOptions(uppercase: uppercase, italic: italic, accents: accents, entrance: entrance ?? .own, lineSpacing: lineSpacing,
+                       textSize: textSize, commaBreaks: commaBreaks)
     }
 }
 
@@ -780,8 +885,11 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
     /// Moved by hand on the picture: stage px (1080 wide, y down) from the style's place.
     public var x: Double?
     public var y: Double?
+    /// Who says it (a character's name) — shown above the caption in the app's preview while the edit is still an
+    /// animatic; never drawn into the export.
+    public var speaker: String?
 
-    enum CodingKeys: String, CodingKey { case id, start, end, words, paragraph, emphasis, x, y }
+    enum CodingKeys: String, CodingKey { case id, start, end, words, paragraph, emphasis, x, y, speaker }
 
     public init(id: String, start: Double, end: Double, words: [ChunkWord], paragraph: Bool = false, emphasis: Bool = false) {
         self.id = id; self.start = start; self.end = end; self.words = words; self.paragraph = paragraph; self.emphasis = emphasis
@@ -797,6 +905,7 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
         emphasis = try c.value(.emphasis, false)
         x = try c.decodeIfPresent(Double.self, forKey: .x)
         y = try c.decodeIfPresent(Double.self, forKey: .y)
+        speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
     }
 
     /// `paragraph` and `emphasis` are written only when set, so a file without them keeps its bytes.
@@ -810,6 +919,7 @@ public struct Chunk: Codable, Equatable, Identifiable, Sendable {
         if emphasis { try c.encode(true, forKey: .emphasis) }
         try c.encodeIfPresent(x, forKey: .x)
         try c.encodeIfPresent(y, forKey: .y)
+        try c.encodeIfPresent(speaker, forKey: .speaker)
     }
 
     public var text: String { words.map(\.text).joined(separator: " ") }
@@ -823,7 +933,8 @@ public struct ChunkWord: Codable, Equatable, Sendable {
     public var accent = false
     /// Where the voice says the word (see `VoiceAnchor`).
     public var voice: VoiceAnchor?
-    /// A film caption's line break after this word, set by hand where the automatic one would split a phrase.
+    /// A line break after this word, set by hand where the automatic one would split a phrase (film subtitles and the
+    /// two-line styles).
     public var br: Bool?
 
     public init(text: String, start: Double, end: Double, accent: Bool = false, voice: VoiceAnchor? = nil) {

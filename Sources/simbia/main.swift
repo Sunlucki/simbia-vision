@@ -10,7 +10,9 @@ import UniformTypeIdentifiers
 //   simbia check <project.simbia>                       summary + everything that would render wrongly (exit 1 if any)
 //   simbia frame <project.simbia> <t,t,...> <out-prefix> [--no-overlay]
 //                                                       composed frames as PNG: <out-prefix>_<t>.png
-//   simbia export <project.simbia> <out.mp4>            the finished video (captions, titles, mix at -14 LUFS)
+//   simbia export <project.simbia> <out.mp4> [--short 480] [--mbps 3]
+//                                                       the finished video (captions, titles, mix at -14 LUFS);
+//                                                       --short: its short side (proportions of the canvas), --mbps: video rate
 //   simbia overlay <project.simbia> <t,...> <prefix> [--style sN]
 //                                                       captions + titles only (transparent PNG + layout JSON)
 //   simbia restyle <project.simbia> <sN>                caption style for the whole video (regroups between 1- and 2-line)
@@ -20,6 +22,7 @@ import UniformTypeIdentifiers
 //   simbia pauses <project.simbia> [seconds] [--apply]  the pauses between words; --apply takes them out and saves
 //   simbia suggest <project.simbia> <shot #>            footage from the library's index for what is said over a shot
 //   simbia cuts <video> [from to]                       every sharp change of picture in a clip (calibrates the cut search)
+//   simbia previewcopy <video | project.simbia>         the preview's quick copy of a clip, or of every clip of a project
 //   simbia tempo <audio | project.simbia>               the music's tempo and first downbeat (a project: its beat grid)
 //   simbia covers <project.simbia> <shot #> [--apply]   burned-in text found on a shot by Vision; --apply covers it and saves
 //   simbia words <media> [from to] [--locale en-US] [--hint word]... [--json out]
@@ -32,7 +35,7 @@ let usage = """
 usage:
   simbia check <project.simbia>
   simbia frame <project.simbia> <t,t,...> <out-prefix> [--no-overlay]
-  simbia export <project.simbia> <out.mp4>
+  simbia export <project.simbia> <out.mp4> [--short 480|720|1080|1440|2160] [--mbps N]
   simbia overlay <project.simbia> <t,t,...> <out-prefix> [--style sN]
   simbia captions <project.simbia> [--clip id]... [--style sN] [--script file] [--locale en-US]
   simbia fix <project.simbia> [overlap|repeated|brand|voice|nearCut|gap|fast|small|shortTitle|hiddenCut ...]
@@ -40,6 +43,7 @@ usage:
   simbia suggest <project.simbia> <shot #>
   simbia cuts <video> [from to]
   simbia tempo <audio | project.simbia>
+  simbia previewcopy <video | project.simbia>
   simbia covers <project.simbia> <shot #> [--apply]
   simbia words <media> [from to] [--locale en-US] [--hint word]... [--json out]
   simbia workspace init <folder> [--name N] [--brand B] [--key k] [--author A]
@@ -147,6 +151,22 @@ case "colourmatch":                                 // a shot's colour matched t
         project.shots[i].grade = grade
         project.revision += 1; project.savedBy = "claude"
         do { try project.save(to: url); print("saved, revision \(project.revision)") } catch { fail(error.localizedDescription) }
+    }
+
+case "previewcopy":                                 // the preview's quick copy of a clip (or of every clip of a project): made, timed
+    guard args.count >= 2 else { fail("simbia previewcopy <video | project.simbia>") }
+    let files: [URL]
+    if args[1].hasSuffix(".simbia") { let (project, url) = load(args[1]); files = project.previewSources(projectURL: url) }
+    else { files = [URL(fileURLWithPath: args[1])] }
+    let plan = await PreviewProxy.plan(files)
+    for file in files where !plan.contains(file) { print("\(file.lastPathComponent): no copy") }
+    for file in plan {
+        let had = PreviewProxy.ready(for: file) != nil, began = Date()
+        do {
+            let copy = try await PreviewProxy.make(file)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: copy.path)[.size]) as? NSNumber)?.doubleValue ?? 0
+            print(String(format: "%@: %@ %@ (%.1f MB, %.1f s)", file.lastPathComponent, had ? "had" : "made", copy.path, size / 1_000_000, Date().timeIntervalSince(began)))
+        } catch { print("\(file.lastPathComponent): \(error.localizedDescription)") }
     }
 
 case "tempo":                                       // what the timeline's bars are found from
@@ -282,14 +302,27 @@ case "audio":                                      // the mix as 48 kHz stereo W
     } catch { fail("audio: \(error.localizedDescription)") }
 
 case "export":                                     // the finished video: picture, captions, titles, mix at -14 LUFS
-    guard args.count == 3 else { fail("export <project.simbia> <out.mp4>") }
+    let exportUsage = "export <project.simbia> <out.mp4> [--short 480|720|1080|1440|2160] [--mbps N]"
+    guard args.count >= 3, args.count % 2 == 1 else { fail(exportUsage) }
     let (project, url) = load(args[1])
     let out = URL(fileURLWithPath: args[2])
+    var settings = Exporter.Settings()
+    for i in stride(from: 3, to: args.count, by: 2) {
+        switch args[i] {
+        case "--short":
+            guard let short = Int(args[i + 1]), short >= 16 else { fail(exportUsage) }
+            settings.size = ExportQuality.size(shortSide: short, canvas: project.canvas)
+        case "--mbps":
+            guard let mbps = Double(args[i + 1]), mbps > 0 else { fail(exportUsage) }
+            settings.videoBitrate = Int(mbps * 1_000_000)
+        default: fail(exportUsage)
+        }
+    }
     let start = Date()
     final class Last: @unchecked Sendable { var shown = -1 }
     let last = Last()
     do {
-        try await Exporter.export(project, projectURL: url, to: out) { p in
+        try await Exporter.export(project, projectURL: url, to: out, settings: settings) { p in
             let pct = Int(p * 100)
             if pct / 5 != last.shown / 5 { last.shown = pct; FileHandle.standardError.write(Data("  \(pct)%\n".utf8)) }
         }
@@ -405,7 +438,7 @@ case "captions":                                   // captions from the voice cl
     }
     let glossary = Glossary.load(near: url)
     let locale = option("--locale").first.map { Locale(identifier: $0) } ?? Locale(identifier: "en-US")
-    let work = FileManager.default.temporaryDirectory.appending(path: "simbia-captions-\(ProcessInfo.processInfo.processIdentifier)")
+    let work = FileManager.default.temporaryDirectory.appending(path: "simbia-vision-\(ProcessInfo.processInfo.processIdentifier)")
     defer { try? FileManager.default.removeItem(at: work) }
     var heard: [[ChunkWord]] = [], spans: [ClosedRange<Double>] = []
     do {

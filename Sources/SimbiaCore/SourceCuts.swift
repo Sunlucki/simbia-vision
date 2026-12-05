@@ -109,7 +109,7 @@ public enum SourceCuts {
 
     /// Kept between launches (and shared with `simbia`): a stretch is looked at again only when its file changes.
     private static var store: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "Simbia Captions/source-cuts.json")
+        AppData.caches.appending(path: "source-cuts.json")
     }
 
     private static func loadStore() {

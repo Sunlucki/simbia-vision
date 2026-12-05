@@ -20,7 +20,7 @@ enum SpeedRender {
     }
 
     static var cache: URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "SimbiaCaptions/speed", directoryHint: .isDirectory)
+        let dir = AppData.caches.appending(path: "speed", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

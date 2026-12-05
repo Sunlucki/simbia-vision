@@ -12,7 +12,11 @@ public final class RenderContext: @unchecked Sendable {
     public let projectURL: URL?
     public let drawsOverlay: Bool
     public let size: CGSize
-    let ci: CIContext
+    /// One Core Image context for every build: a context of its own per build compiled its kernels again after each
+    /// edit (the first frames after a rebuild stuttered) and each kept its Metal programs in memory.
+    static let sharedCI = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, .cacheIntermediates: false])
+    var ci: CIContext { Self.sharedCI }
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
     let blurs: [BlurWindow]
     let sequences: [FrameSequence]
@@ -30,7 +34,7 @@ public final class RenderContext: @unchecked Sendable {
     private var cutouts: [String: Cutout]
     private var look: ColourLook?
     private var filters: [FilterClip]
-    private var cubeCache: (look: ColourLook, data: Data)?
+    private var cubeCache: [(look: ColourLook, data: Data)] = []
     /// Shots in time order, and how each one's picture moves at its end / its start (for the blur across cuts).
     let ordered: [Shot]
     /// Cuts with a transition (by the shot before them): no blur carried across those.
@@ -48,7 +52,6 @@ public final class RenderContext: @unchecked Sendable {
         self.projectURL = projectURL
         self.drawsOverlay = drawsOverlay
         size = CGSize(width: project.canvas.width, height: project.canvas.height)
-        ci = CIContext(options: [.workingColorSpace: srgb, .outputColorSpace: srgb, .cacheIntermediates: false])
         blurs = project.titles.filter(\.blur).map(BlurWindow.init)
         sequences = project.overlays.compactMap { FrameSequence(clip: $0, projectURL: projectURL) }
         grades = Self.grades(of: project)
@@ -82,7 +85,16 @@ public final class RenderContext: @unchecked Sendable {
     /// every keyed video's key colour.
     public func prepareEdges() async {
         await prepareKeys()
-        guard let look = lock.withLock({ self.look }), look.on, look.motionBlur > 0.001, look.cutBlur else { return }
+        // a motion field is ~1 MB: keep the ones this edit can use (and a few more, for undo), not every clip ever opened
+        let mine = Set(ordered.flatMap { [Self.edgeKey($0, exit: true), Self.edgeKey($0, exit: false)] })
+        Self.edgeLock.withLock {
+            guard Self.edges.count > mine.count + 48 else { return }
+            for key in Self.edges.keys where !mine.contains(key) { Self.edges.removeValue(forKey: key) }
+        }
+        let (look, filters, grades) = lock.withLock { (self.look, self.filters, self.grades) }
+        let overall = look.map { $0.on && $0.motionBlur > 0.001 } ?? false
+        let own = filters.filter { $0.grade.on }.compactMap(\.look) + grades.values.filter { $0.on }.compactMap(\.look)
+        guard overall ? look?.cutBlur ?? false : own.contains(where: { $0.motionBlur > 0.001 && $0.cutBlur }) else { return }
         var todo: [(Shot, Bool)] = []
         for (i, shot) in ordered.enumerated() {
             if i + 1 < ordered.count, !transitionAfter.contains(shot.id) { todo.append((shot, true)); todo.append((ordered[i + 1], false)) }
@@ -105,7 +117,7 @@ public final class RenderContext: @unchecked Sendable {
         if edgeLock.withLock({ edges[key] != nil }) { return }
         let v = await measureEdge(shot, exit: exit, projectURL: projectURL, canvas: canvas)
         edgeLock.withLock {
-            if edges.count > 600 { edges.removeAll() }
+            if edges.count > 400 { edges.removeAll() }
             edges[key] = .some(v); measuring.remove(key)
         }
     }
@@ -158,6 +170,15 @@ public final class RenderContext: @unchecked Sendable {
     }
 
     func cutout(_ shotID: String) -> Cutout? { lock.withLock { cutouts[shotID] } }
+
+    /// A kit scene being dragged on the picture: where it is now (stage px), live like the colour, so the scene itself
+    /// follows the pointer and the composition is rebuilt only on release.
+    private var overlayMoves: [String: CGPoint] = [:]
+
+    /// Moves a scene of the overlay track for the frames drawn from now on (nil = back to the project's place).
+    public func moveOverlay(_ id: String, to offset: CGPoint?) { lock.withLock { overlayMoves[id] = offset } }
+
+    func offset(of sequence: FrameSequence) -> CGPoint { lock.withLock { overlayMoves[sequence.id] } ?? sequence.offset }
 
     /// The video whose matte the preview shows instead of the picture (Final Cut's View: Matte); never set for an export.
     private var matteShown: String?
@@ -225,10 +246,11 @@ public final class RenderContext: @unchecked Sendable {
     /// The look's lookup table, built once per look.
     func cube(_ look: ColourLook) -> Data {
         lock.lock()
-        if let cached = cubeCache, cached.look == look { lock.unlock(); return cached.data }
+        if let cached = cubeCache.first(where: { $0.look == look }) { lock.unlock(); return cached.data }
         lock.unlock()
         let data = look.cube()
-        lock.lock(); cubeCache = (look, data); lock.unlock()
+        // the overall filter's and each filter's over a stretch: a few at a time
+        lock.lock(); cubeCache.append((look, data)); if cubeCache.count > 6 { cubeCache.removeFirst() }; lock.unlock()
         return data
     }
 
@@ -272,6 +294,7 @@ struct BlurWindow {
 
 /// A motion-graphics scene: numbered PNG frames with alpha, laid over the picture from `start`.
 struct FrameSequence {
+    let id: String
     let start: Double
     let fps: Double
     let frames: [URL]
@@ -285,6 +308,7 @@ struct FrameSequence {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }          // frame2 before frame10
             .map { folder.appending(path: $0) }
         guard !frames.isEmpty else { return nil }
+        id = clip.id
         start = clip.start
         fps = clip.fps
         offset = CGPoint(x: clip.x ?? 0, y: clip.y ?? 0)
@@ -337,15 +361,33 @@ public final class SimbiaCompositor: NSObject, AVVideoCompositing {
     /// Frames drawn so far by every compositor — the app's watch for a preview that plays on without new pictures.
     public static var framesDrawn: Int { countLock.withLock { drawn } }
     nonisolated(unsafe) private static var drawn = 0
+    /// Measurements since the last `resetStats()`: frames drawn, their time, the slowest, frames whose footage did not
+    /// arrive (drawn black), frames cancelled.
+    public struct Stats: Sendable { public var frames = 0, seconds = 0.0, slowest = 0.0, empty = 0, cancelled = 0 }
+    nonisolated(unsafe) private static var stats = Stats()
+    /// The picture drawn last, and the build it belongs to: what the preview holds on screen while a new build takes over.
+    nonisolated(unsafe) private static var last: (context: ObjectIdentifier, buffer: CVPixelBuffer)?
+    public static func lastFrame(of context: RenderContext) -> CVPixelBuffer? {
+        countLock.withLock { last?.context == ObjectIdentifier(context) ? last?.buffer : nil }
+    }
+    public static func resetStats() { countLock.withLock { stats = Stats() } }
+    public static var currentStats: Stats { countLock.withLock { stats } }
     private static let countLock = NSLock()
 
     public func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         queue.async { [self] in
-            if lock.withLock({ cancelling }) { request.finishCancelledRequest(); return }
+            if lock.withLock({ cancelling }) { request.finishCancelledRequest(); Self.countLock.withLock { Self.stats.cancelled += 1 }; return }
             autoreleasepool {
                 do {
-                    request.finish(withComposedVideoFrame: try Self.render(request))
-                    Self.countLock.withLock { Self.drawn += 1 }
+                    let began = CFAbsoluteTimeGetCurrent()
+                    let buffer = try Self.render(request)
+                    request.finish(withComposedVideoFrame: buffer)
+                    if let context = (request.videoCompositionInstruction as? ShotInstruction)?.context
+                        ?? (request.videoCompositionInstruction as? TransitionInstruction)?.context {
+                        Self.countLock.withLock { Self.last = (ObjectIdentifier(context), buffer) }
+                    }
+                    let took = CFAbsoluteTimeGetCurrent() - began
+                    Self.countLock.withLock { Self.drawn += 1; Self.stats.frames += 1; Self.stats.seconds += took; Self.stats.slowest = max(Self.stats.slowest, took) }
                 }
                 catch {
                     Self.report?("frame at \(String(format: "%.2f", request.compositionTime.seconds)) s: \(error.localizedDescription)")
@@ -392,6 +434,7 @@ public final class SimbiaCompositor: NSObject, AVVideoCompositing {
             image = Frame.finish(layered(TransitionRender.blend(a, b, transition.clip, progress: p, size: context.size), context), context: context, time: t)
         } else if let instruction = request.videoCompositionInstruction as? ShotInstruction {
             context = instruction.context
+            if instruction.track != kCMPersistentTrackID_Invalid, frame(instruction.track) == nil { countLock.withLock { stats.empty += 1 } }
             image = Frame.finish(layered(Frame.shot(instruction, source: frame(instruction.track), previous: frame(instruction.previous),
                                                     next: frame(instruction.next), time: t), context), context: context, time: t)
         } else {
@@ -482,7 +525,8 @@ enum Frame {
 
         let colour = context.colour(shot.id, at: t)
         // motion blur: how every pixel moved since the source frame before, blurred along that motion
-        if let previous, let look = colour.look, look.on, look.motionBlur > 0.001, colour.grade?.on ?? true {
+        let motion = Colour.motion(grade: colour.grade, filters: colour.filters, look: colour.look)
+        if let previous, let motion {
             let kb = ((t - instruction.step - shot.start) * context.project.canvas.fps).rounded()
             let before = framing(frames > 1 ? min(1, max(0, kb / (frames - 1))) : 0, at: t - instruction.step)
             let earlier = mirrored(fill(lipped(Rotation.apply(oriented(CIImage(cvPixelBuffer: previous, options: [.colorSpace: NSNull()]), instruction.orientation),
@@ -493,11 +537,11 @@ enum Frame {
             let later = next.map { mirrored(fill(lipped(Rotation.apply(oriented(CIImage(cvPixelBuffer: $0, options: [.colorSpace: NSNull()]), instruction.orientation),
                                                                        degrees: shot.rotation, aspect: size.width / size.height), t + instruction.step),
                                                  size: size, zoom: after.zoom, pan: after.pan), shot, size) }
-            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: look.motionBlur)
+            image = MotionBlur.apply(image, previous: earlier, next: later, size: size, shutter: motion.shutter, fine: context.drawsOverlay)
         }
         // across the cut: the smear of a shot that ended moving fast fades out over the next one's first frames,
         // and a shot that starts with a whip builds its smear up over the last frames before it
-        if !inTransition, let look = colour.look, look.on, look.motionBlur > 0.001, look.cutBlur, colour.grade?.on ?? true,
+        if !inTransition, let motion, motion.cuts,
            let i = context.ordered.firstIndex(where: { $0.id == shot.id }) {
             let fps = context.project.canvas.fps
             let since = (t - shot.start) * fps, until = (shot.end - t) * fps
@@ -509,7 +553,7 @@ enum Frame {
                 edge = context.edgeMotion(context.ordered[i + 1], exit: false); w = pow(1 - until / 3, 1.5) * context.ordered[i + 1].speed
             }
             if let edge, w > 0.02 {
-                image = MotionBlur.apply(image, flow: edge.flow, scale: edge.scale * look.motionBlur * w, size: size)
+                image = MotionBlur.apply(image, flow: edge.flow, scale: edge.scale * motion.shutter * w, size: size)
             }
         }
         image = Colour.apply(image, grade: colour.grade, filters: colour.filters, look: colour.look, size: size,
@@ -541,7 +585,7 @@ enum Frame {
             return framed(matte.map(Keyer.shown) ?? CIImage(color: .white).cropped(to: source.extent)).composited(over: black)
         }
         picture = framed(picture)
-        let box = picture.extent
+        let box = picture.extent, shape = picture             // its own outline: rounded corners, turned edges
         let colour = context.colour(shot.id, at: t)
         picture = Colour.apply(picture, grade: colour.grade, filters: colour.filters, look: colour.look, size: size,
                                frame: Int((t * context.project.canvas.fps).rounded()), cube: context.cube)
@@ -549,7 +593,8 @@ enum Frame {
             picture = gaussian(picture.applyingFilter("CIColorControls", parameters: [
                 kCIInputBrightnessKey: -0.10, kCIInputSaturationKey: 0.85, kCIInputContrastKey: 1.0]), radius: 2.5, size: size)
         }
-        picture = picture.cropped(to: box)
+        // the look's grain and vignette fill the whole box: keep only what the video covers
+        picture = picture.cropped(to: box).applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: shape])
         return matte.map { Keyer.masked(picture, framed($0)) } ?? picture
     }
 
@@ -570,7 +615,8 @@ enum Frame {
             guard let k = sequence.index(at: t),
                   let layer = CIImage(contentsOf: sequence.frames[k]) else { continue }
             let s = size.width / 1080                                       // stage px to canvas px; CI's y points up
-            let moved = CGAffineTransform(translationX: sequence.offset.x * s, y: -sequence.offset.y * s)
+            let offset = context.offset(of: sequence)
+            let moved = CGAffineTransform(translationX: offset.x * s, y: -offset.y * s)
             // glass: what is drawn so far, seen through it where its mask is
             if let glass = sequence.glass, let mask = CIImage(contentsOf: glass.masks[min(k, glass.masks.count - 1)]) {
                 image = Glass.apply(under: image, mask: mask.transformed(by: moved), blur: glass.blur * s, refraction: glass.refraction,

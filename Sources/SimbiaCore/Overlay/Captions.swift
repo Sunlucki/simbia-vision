@@ -96,23 +96,28 @@ enum CaptionPainter {
             return w
         }
         // karaoke: every word gets room to grow without touching its neighbours
-        let spread = look == .plain && options.entrance == .karaoke ? karaokeGrow : 0
+        let spread = !look.isFilm && options.entrance == .karaoke ? karaokeGrow : 0
         var made: Layout
         if look.isFilm {
-            made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing)
+            made = filmLines(words, look: look, italic: italic, spacing: options.lineSpacing, size: filmSize * options.textSize)
         } else if style.twoLine {
-            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing)
+            made = twoLines(words, look: look, italic: italic, spread: spread, spacing: options.lineSpacing, fixed: options.fixedSize,
+                            scale: options.textSize, commas: options.commaBreaks)
         } else {
             // fit(): natural width at the base size (offsetWidth is whole px), then scale to 80% of the frame
             let nat = words.reduce(0.0) { $0 + (boxWidth($1.text, setting(look, accent: $1.accent), size: base, italic: italic) * (1 + spread)).rounded() }
                 + gap(look) * base * Double(max(0, words.count - 1))
-            let size = nat > 0 ? min(base * maxScale, base * room / nat) : base
+            // the same size for all is worked out from layouts already at the track's size
+            let size = options.fixedSize ?? (nat > 0 ? min(base * maxScale, base * room / nat) : base) * options.textSize
             made = Layout(words: row(words, look: look, size: size, top: 1920 * 0.70, italic: italic, spread: spread), size: size, look: look)
         }
         made.entrance = options.entrance
         made.appear = chunk.start; made.end = chunk.end
-        // film subtitles are always there whole; word by word and karaoke keep each word's own start
-        guard look.isFilm || (look == .plain && options.entrance != .words && options.entrance != .karaoke) else { return made }
+        // as designed: film subtitles and the plain styles' pop are there whole, the other styles come in word by word;
+        // a chosen entrance brings the caption in whole, but for word by word and karaoke (each word at its own start)
+        let whole = options.entrance == .own ? look.isFilm || look == .plain
+                                             : options.entrance != .words && options.entrance != .karaoke
+        guard whole else { return made }
         made.words = made.words.map { Word(text: $0.text, start: chunk.start, accent: $0.accent, size: $0.size, run: $0.run, box: $0.box,
                                            baseline: $0.baseline, textX: $0.textX, lineHeight: $0.lineHeight) }
         return made
@@ -159,13 +164,46 @@ enum CaptionPainter {
         return bottom - top
     }
 
-    /// Two balanced lines: the break that makes the longer line shortest; one size for both.
-    private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1) -> Layout {
+    /// The one size every caption takes with `sameSize`: the smallest any of them would get on its own, so the widest
+    /// still fits. nil for film subtitles (fixed already) and for no captions.
+    static func uniformSize(_ chunks: [Chunk], style: CaptionStyle, options: CaptionOptions) -> Double? {
+        guard !style.look.isFilm else { return nil }
+        var own = options; own.fixedSize = nil
+        return chunks.filter { !$0.words.isEmpty }.map { fitSize($0, style: style, options: own) }.min()
+    }
+
+    /// The size a caption is laid out at — remembered by what it depends on (the style, the track's settings and the
+    /// words, not their times), so the checks and «same size» don't typeset every caption again after each edit.
+    static func fitSize(_ chunk: Chunk, style: CaptionStyle, options: CaptionOptions) -> Double {
+        let key = "\(style.id)|\(options.look)|\(options.entrance == .karaoke)|\(options.textSize)|\(options.fixedSize ?? 0)|"
+            + chunk.words.map { ($0.accent ? "A" : "a") + $0.text + ($0.br == true ? "\n" : "") }.joined(separator: "\u{1F}")
+        if let known = sizeLock.withLock({ sizes[key] }) { return known }
+        let size = layout(chunk, style: style, options: options).size
+        sizeLock.withLock {
+            if sizes.count > 6000 { sizes.removeAll() }
+            sizes[key] = size
+        }
+        return size
+    }
+    nonisolated(unsafe) private static var sizes: [String: Double] = [:]
+    private static let sizeLock = NSLock()
+
+    /// Two lines at most: where the editor broke it (a word's `br`); else the caption stays on one line while it fits
+    /// and only what does not fit goes down to the second — the first line filled, the sentence not halved (Bogdan,
+    /// 03.12.2026: «только переносились на новую строчку когда текста много а не просто делили его по полам»). One
+    /// size for both — the caption's own (the size at which its two lines fit, as before), or `fixed` when every
+    /// caption is to be the same size; should the second line not fit even then, the break that makes the longer
+    /// line shortest, as before. `commas`: see inside.
+    private static func twoLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spread: Double = 0, spacing: Double = 1,
+                                 fixed: Double? = nil, scale: Double = 1, commas: Bool = false) -> Layout {
         func width(_ ws: ArraySlice<ChunkWord>, _ size: Double) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, setting(look, accent: $1.accent), size: size, italic: italic) * (1 + spread) } + gap(look) * size * Double(max(0, ws.count - 1))
         }
         var best = (k: words.count, widest: Double.infinity)
-        if words.count > 1 {
+        let editorBreak = words.dropLast().firstIndex(where: { $0.br == true })
+        if let k = editorBreak {                                                    // the editor's own break
+            best = (k + 1, max(width(words[...k], base).rounded(), width(words[(k + 1)...], base).rounded()))
+        } else if words.count > 1 {
             for k in 1..<words.count {
                 let widest = max(width(words[..<k], base).rounded(), width(words[k...], base).rounded())
                 if widest < best.widest - 0.01 { best = (k, widest) }
@@ -173,8 +211,21 @@ enum CaptionPainter {
         } else {
             best = (1, width(words[...], base).rounded())
         }
-        let size = best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base
-        let lines = words.count > 1 ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
+        let size = fixed ?? (best.widest > 0 ? min(base * maxScale, base * room / best.widest) : base) * scale
+        // at that size, as many words on the first line as fit and the rest on the second (none left: one line)
+        if editorBreak == nil, words.count > 1 {
+            var k = 1
+            while k < words.count, width(words[...k], size) <= room + 0.5 { k += 1 }
+            if k == words.count || width(words[k...], size) <= room + 0.5 { best.k = k }
+            // `commas`: a caption that needs two lines breaks after a comma (or a full stop) — the last one that leaves
+            // both lines fitting — instead of wherever the first line fills up
+            if commas, width(words[...], size) > room + 0.5,
+               let at = (1..<words.count).last(where: { k in
+                   (words[k - 1].text.last.map { ",;:—–.!?".contains($0) } ?? false)
+                       && width(words[..<k], size) <= room + 0.5 && width(words[k...], size) <= room + 0.5
+               }) { best.k = at }
+        }
+        let lines = words.count > 1 && best.k < words.count ? [Array(words[..<best.k]), Array(words[best.k...])] : [words]
         var top = 1920 * 0.66
         var out: [Word] = []
         for line in lines where !line.isEmpty {
@@ -203,7 +254,7 @@ enum CaptionPainter {
     /// subtitler would (Netflix): after punctuation, before a joining word, never after an article or a preposition,
     /// the lines as even as that allows. The last line's bottom at 78% of the frame — low like a film's, above the
     /// apps' buttons and text.
-    private static func filmLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spacing: Double = 1) -> Layout {
+    private static func filmLines(_ words: [ChunkWord], look: CaptionLook, italic: Bool, spacing: Double = 1, size filmSize: Double = CaptionPainter.filmSize) -> Layout {
         let s = setting(look, accent: false), space = gap(look) * filmSize
         func width(_ ws: ArraySlice<ChunkWord>) -> Double {
             ws.reduce(0.0) { $0 + boxWidth($1.text, s, size: filmSize, italic: italic) } + space * Double(max(0, ws.count - 1))
@@ -244,17 +295,22 @@ enum CaptionPainter {
     /// The chunk as it looks `t` seconds into the edit.
     static func draw(_ layout: Layout, in ctx: CGContext, time t: Double) {
         let scale = Paint.deviceScale(ctx)
-        if layout.look == .plain, layout.entrance == .karaoke {
+        if layout.entrance == .karaoke {
             guard t >= layout.appear - 1e-6 else { return }
             for (i, word) in layout.words.enumerated() {
                 let next = i + 1 < layout.words.count ? layout.words[i + 1].start : layout.end
-                karaoke(word, "\(layout.key)#\(i)", ctx, t: t, appear: layout.appear, next: next, scale)
+                karaoke(word, "\(layout.key)#\(i)", ctx, t: t, appear: layout.appear, next: next, scale, look: layout.look)
             }
             return
         }
         for (i, word) in layout.words.enumerated() where t >= word.start - 1e-6 {
             let e = t - word.start
             let key = "\(layout.key)#\(i)"
+            // a chosen entrance on a designed style: the word as it settles, brought in the chosen way
+            if layout.look != .plain, layout.entrance != .own {
+                styled(word, key, ctx, scale, look: layout.look, motion: entranceMotion(layout.entrance, e, word))
+                continue
+            }
             switch layout.look {
             case .goldScript: goldScript(word, key, ctx, e, scale)
             case .highlighter: highlighter(word, key, ctx, e, scale)
@@ -271,9 +327,22 @@ enum CaptionPainter {
 
     // 6 · Plain: white Montserrat with a thin dark outline and a soft shadow, coming in one of four ways
     private static func plain(_ w: Word, _ key: String, _ ctx: CGContext, _ e: Double, _ scale: Double, _ entrance: CaptionEntrance) {
+        let m = entranceMotion(entrance, e, w)
+        let path = glyphs(w)
+        sprite(key, w, scale: scale, margin: 0.3, motion: m, origin: center(w.box), ctx) { c in
+            Paint.withShadows(c, [Shadow(dx: 0, dy: 0.05 * w.size, blur: 0.14 * w.size, color: Paint.rgba(0, 0, 0, 0.5))]) { cc in
+                cc.addPath(path); cc.setLineWidth(0.07 * w.size); cc.setLineJoin(.round)
+                cc.setStrokeColor(Paint.rgba(0, 0, 0, 0.85)); cc.strokePath()
+                cc.addPath(path); cc.setFillColor(Paint.rgba(255, 255, 255)); cc.fillPath()
+            }
+        }
+    }
+
+    /// A word `e` seconds into the chosen entrance (the plain styles' ways of coming in, for every style).
+    private static func entranceMotion(_ entrance: CaptionEntrance, _ e: Double, _ w: Word) -> Motion {
         var m = Motion()
         switch entrance {
-        case .pop, .words:
+        case .own, .pop, .words:
             // the earlier ads' captions: in over 70 ms, from 70% to 104% with the blur clearing by 110 ms, 100% at 200 ms
             m.opacity = min(1, e / 0.07)
             m.scale = e < 0.11 ? 0.7 + 0.34 * e / 0.11 : e < 0.2 ? 1.04 - 0.04 * (e - 0.11) / 0.09 : 1
@@ -287,14 +356,33 @@ enum CaptionPainter {
         case .karaoke:
             break                                           // drawn by karaoke()
         }
-        let path = glyphs(w)
-        sprite(key, w, scale: scale, margin: 0.3, motion: m, origin: center(w.box), ctx) { c in
-            Paint.withShadows(c, [Shadow(dx: 0, dy: 0.05 * w.size, blur: 0.14 * w.size, color: Paint.rgba(0, 0, 0, 0.5))]) { cc in
-                cc.addPath(path); cc.setLineWidth(0.07 * w.size); cc.setLineJoin(.round)
-                cc.setStrokeColor(Paint.rgba(0, 0, 0, 0.85)); cc.strokePath()
-                cc.addPath(path); cc.setFillColor(Paint.rgba(255, 255, 255)); cc.fillPath()
+        return m
+    }
+
+    /// A designed style's word as it looks once settled, drawn under `motion` (another entrance than the style's own).
+    private static func styled(_ w: Word, _ key: String, _ ctx: CGContext, _ scale: Double, look: CaptionLook, motion m: Motion) {
+        guard m.opacity > 0.001 else { return }
+        let settled: (CGContext) -> Void = { c in
+            switch look {
+            case .goldScript: goldScript(w, key, c, 100, scale)
+            case .highlighter: highlighter(w, key, c, 100, scale)
+            case .editorial: editorial(w, key, c, 100, scale)
+            case .handwritten: handwritten(w, key, c, 100, scale)
+            case .cleanBox: cleanBox(w, key, c, 100, scale)
+            case .plain: plain(w, key, c, 100, scale, .own)
+            case .film, .filmBold: film(w, key, c, scale)
             }
         }
+        let still = abs(m.opacity - 1) < 0.001 && abs(m.scale - 1) < 0.0005 && m.blur < 0.01 && abs(m.dx) < 0.01 && abs(m.dy) < 0.01
+        if still { settled(ctx); return }
+        ctx.saveGState()
+        ctx.concatenate(m.transform(origin: center(w.box)))
+        if m.blur > 0.05 {
+            Paint.blurred(ctx, sigma: m.blur, bounds: w.box.insetBy(dx: -1.2 * w.size, dy: -1.2 * w.size), opacity: m.opacity, settled)
+        } else {
+            Paint.layer(ctx, opacity: m.opacity, settled)
+        }
+        ctx.restoreGState()
     }
 
     // 6 · Plain, karaoke (Bogdan 10-26: «активное слово увеличивалось и становилось ярче, а те, что уже сказали, были
@@ -302,7 +390,8 @@ enum CaptionPainter {
     // with a white glow and settles back over 120 ms when the next one starts; words already said stay plain white.
     static let karaokeDim = 0.45, karaokeGrow = 0.15
 
-    private static func karaoke(_ w: Word, _ key: String, _ ctx: CGContext, t: Double, appear: Double, next: Double, _ scale: Double) {
+    private static func karaoke(_ w: Word, _ key: String, _ ctx: CGContext, t: Double, appear: Double, next: Double, _ scale: Double,
+                                look: CaptionLook = .plain) {
         let e = t - appear
         var m = Motion()                                    // the caption's pop, as `.pop`
         m.opacity = min(1, e / 0.07)
@@ -322,6 +411,7 @@ enum CaptionPainter {
                 }
             }
         }
+        guard look == .plain else { styled(w, key, ctx, scale, look: look, motion: m); return }   // a designed style: its own look
         sprite(key, w, scale: scale, margin: 0.3, motion: m, origin: origin, ctx) { c in
             Paint.withShadows(c, [Shadow(dx: 0, dy: 0.05 * w.size, blur: 0.14 * w.size, color: Paint.rgba(0, 0, 0, 0.5))]) { cc in
                 cc.addPath(path); cc.setLineWidth(0.07 * w.size); cc.setLineJoin(.round)

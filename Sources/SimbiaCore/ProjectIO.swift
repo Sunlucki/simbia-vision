@@ -36,6 +36,7 @@ extension Project {
             var a = $0; a.start = r(a.start); a.inPoint = r(a.inPoint); a.duration = a.duration.map(r)
             a.gain = r(a.gain); a.fadeIn = r(a.fadeIn); a.fadeOut = r(a.fadeOut); return a
         }
+        p.lanes = lanes.map { $0.map { var l = $0; l.gain = r(l.gain); return l } }
         p.overlays = overlays.map { var o = $0; o.start = r(o.start); o.duration = o.duration.map(r); return o }
         p.captions.chunks = captions.chunks.map { chunk in
             var c = chunk; c.start = r(c.start); c.end = r(c.end)

@@ -2,7 +2,7 @@ import Foundation
 
 /// Words that must always be spelt one way — the brand first. Whisper is told them before it listens,
 /// and a word it still hears slightly differently ("Symbia" for "Simbia") is put right. One word or phrase per line in
-/// ~/Library/Application Support/Simbia Captions/Glossary.txt, shared by the app and `simbia`.
+/// ~/Library/Application Support/Simbia Vision/Glossary.txt, shared by the app and `simbia`.
 public struct Glossary: Equatable, Sendable {
     public var words: [String]
 
@@ -12,8 +12,7 @@ public struct Glossary: Equatable, Sendable {
     public static var defaults: [String] { Brand.current.name.isEmpty ? [] : [Brand.current.name] }
 
     public static var file: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Simbia Captions/Glossary.txt")
+        AppData.support.appending(path: "Glossary.txt")
     }
 
     /// The workspace's dictionary (of `url`'s workspace, else the open one); outside any, the machine's file.

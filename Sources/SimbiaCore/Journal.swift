@@ -123,7 +123,7 @@ extension Project {
         // captions
         if old.captions.style != captions.style { out.append("стиль субтитров \(old.captions.style) → \(captions.style)") }
         if old.captions.uppercase != captions.uppercase || old.captions.italic != captions.italic || old.captions.accents != captions.accents
-            || old.captions.lineSpacing != captions.lineSpacing || old.captions.entrance != captions.entrance {
+            || old.captions.lineSpacing != captions.lineSpacing || old.captions.textSize != captions.textSize || old.captions.entrance != captions.entrance {
             out.append("настройки субтитров")
         }
         let chunks = Dictionary(old.captions.chunks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -151,7 +151,7 @@ extension Project {
         for m in old.overlays where !overlays.contains(where: { $0.id == m.id }) { out.append("− графика " + quote(m.label ?? file(m.src))) }
         for f in filters {
             guard let o = old.filters.first(where: { $0.id == f.id }) else { out.append("+ фильтр " + quote(f.label ?? "")); continue }
-            if o.grade != f.grade || abs(o.duration - f.duration) > 0.01 { out.append("фильтр " + quote(f.label ?? "")) }
+            if o.grade != f.grade || o.look != f.look || abs(o.duration - f.duration) > 0.01 { out.append("фильтр " + quote(f.label ?? "")) }
         }
         for f in old.filters where !filters.contains(where: { $0.id == f.id }) { out.append("− фильтр " + quote(f.label ?? "")) }
         if old.look != look { out.append(look == nil ? "− общий фильтр" : "общий фильтр") }
