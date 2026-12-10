@@ -996,6 +996,17 @@ private struct ShotCell: View {
                     .frame(width: width, height: MultiTimeline.heights.shots, alignment: .topTrailing)
                     .allowsHitTesting(false)
             }
+            // «Пометка» on a frame of this shot: the same red dot, over that frame; a click goes to it
+            ForEach(job.frameNotes.filter { let t = job.noteTime($0); return t >= shot.start && t < shot.end }) { note in
+                let x = min(max((job.noteTime(note) - shot.start) / scale.secondsPerPoint, 9.5), max(width - 9.5, 9.5))
+                Circle().fill(Theme.flag).frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
+                    .padding(5).contentShape(Rectangle())
+                    .onTapGesture { job.seek(job.noteTime(note)) }
+                    .help("⚑ " + (note.text.isEmpty ? job.t("рисунок на кадре", "a drawing on the frame", "un dessin sur l’image") : note.text))
+                    .offset(x: x - 9.5)
+                    .frame(width: width, height: MultiTimeline.heights.shots, alignment: .topLeading)
+            }
         }
         .frame(width: width, height: MultiTimeline.heights.shots, alignment: .leading)
         .task(id: shot.src) { clipLength = await Self.length(Project.resolve(shot.src, relativeTo: job.projectURL)) }
@@ -1071,6 +1082,9 @@ private struct ShotCell: View {
         if shot.flagged {
             let marks: [String] = shot.issues + [shot.note ?? ""]
             text += "\n⚑ " + marks.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        for note in job.frameNotes where job.noteTime(note) >= shot.start && job.noteTime(note) < shot.end {
+            text += "\n⚑ " + clock(job.noteTime(note)) + " " + (note.text.isEmpty ? job.t("рисунок на кадре", "a drawing on the frame", "un dessin sur l’image") : note.text)
         }
         return text
     }
