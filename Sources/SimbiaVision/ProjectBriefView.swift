@@ -183,7 +183,7 @@ struct ProjectBriefView: View {
         let shots = (job.project?.shots ?? []).sorted { $0.start < $1.start }
         let marked = shots.filter(\.flagged)
         let sounds = (job.project?.audio ?? []).filter(\.flagged)
-        let found = !toCheck.isEmpty || !job.issues.isEmpty || !marked.isEmpty || !sounds.isEmpty
+        let found = !toCheck.isEmpty || !job.issues.isEmpty || !marked.isEmpty || !sounds.isEmpty || !job.frameNotes.isEmpty
         return VStack(alignment: .leading, spacing: 22) {
             section(job.t("Проверить", "To check", "À vérifier"), ProjectStatus.review.colour, toCheck.count + (job.issues.isEmpty ? 0 : 1) + marked.count + sounds.count) {
                 ForEach(toCheck, id: \.self) { i in
@@ -205,6 +205,13 @@ struct ProjectBriefView: View {
                 ForEach(sounds, id: \.id) { a in
                     row(job.t("Звук", "Sound", "Son") + " · " + (a.label ?? (a.src as NSString).lastPathComponent) + ": "
                         + marks(a.issues, AudioClip.issueKinds, a.note), symbol: "flag", tint: Theme.flag) { EmptyView() }
+                }
+                ForEach(job.frameNotes) { n in
+                    row(job.t("Пометка на кадре", "Note on a frame", "Note sur une image") + String(format: " · %d:%04.1f", Int(job.noteTime(n)) / 60, job.noteTime(n).truncatingRemainder(dividingBy: 60))
+                        + (n.text.isEmpty ? "" : ": " + n.text) + (n.strokes.isEmpty ? "" : job.t(" · рисунок", " · drawing", " · dessin")),
+                        symbol: "pencil.tip.crop.circle", tint: NoteInk.colour) {
+                        Pill(job.t("Открыть", "Open", "Ouvrir"), icon: "arrow.right") { job.closeBrief(); job.seek(job.noteTime(n)) }.fixedSize()
+                    }
                 }
                 if !found { quiet(job.t("Нечего проверять", "Nothing to check", "Rien à vérifier")) }
             }

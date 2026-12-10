@@ -271,6 +271,19 @@ import SimbiaCore
                 }
             }
             return "recording \(taps.count) taps"
+        case "framenote":                      // framenote open | close | list | next | prev | delete | add <x,y;x,y;…|-> <words…>: «Пометка» at the playhead
+            switch words[safe: 1] ?? "list" {
+            case "open": job.beginNote()
+            case "close": job.frameNoting = false
+            case "next": job.jumpNote(1)
+            case "prev": job.jumpNote(-1)
+            case "delete": if let n = job.noteHere { job.deleteNote(n.id) }
+            case "add":
+                let line = (words[safe: 2] ?? "-").split(separator: ";").flatMap { $0.split(separator: ",").compactMap { Double($0) } }
+                job.saveNote(job.noteHere?.id, text: words.dropFirst(3).joined(separator: " "), strokes: line.count >= 2 ? [line] : [])
+            default: break
+            }
+            return "noting \(job.frameNoting), " + job.frameNotes.map { "\($0.id) \(String(format: "%.2f", job.noteTime($0))) lines \($0.strokes.count) «\($0.text)»" }.joined(separator: " | ")
         case "loopdrag":                       // loopdrag <clip id> <until s>: its right edge dragged with ⌥ to there
             guard words.count > 2, let end = Double(words[2]), let c = job.audioClip(words[1]), let d = c.duration else { return "loopdrag <clip id> <until s>" }
             job.pushHistory()

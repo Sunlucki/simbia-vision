@@ -58,6 +58,8 @@ public struct Project: Codable, Equatable, Sendable {
     /// Where the hook ends and the body of the video begins, s on the edit's clock (the strip under the shots shows
     /// the two parts). nil = the video has no hook.
     public var hookEnd: Double?
+    /// Marks the editor left on frames of the edit for Claude: what is wrong at that moment (`FrameNote`).
+    public var frameNotes: [FrameNote]?
 
     public init() {}
 
@@ -90,6 +92,7 @@ public struct Project: Codable, Equatable, Sendable {
         tasks = try c.decodeIfPresent([ProjectTask].self, forKey: .tasks)
         brief = try c.decodeIfPresent(ProjectBrief.self, forKey: .brief)
         hookEnd = try c.decodeIfPresent(Double.self, forKey: .hookEnd)
+        frameNotes = try c.decodeIfPresent([FrameNote].self, forKey: .frameNotes)
         Self.fillIDs(&shots, "s")
         Self.fillIDs(&layers, "v")
         Self.fillIDs(&audio, "a")
@@ -668,6 +671,46 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable {
         if unlinked { try c.encode(true, forKey: .unlinked) }
         if speed != 1 { try c.encode(speed, forKey: .speed) }
         if lane != 0 { try c.encode(lane, forKey: .lane) }
+    }
+}
+
+/// A mark the editor left on one frame of the edit for Claude: what is wrong there — a few words, and lines drawn on
+/// the picture («Пометка» on the paused picture). Claude reads them from the file (`simbia notes` draws each on its
+/// frame) and takes one out of `frameNotes` once it is dealt with.
+public struct FrameNote: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    /// Where on the edit it was left, s.
+    public var time: Double
+    /// The shot on the picture there and how far into it, s — the note stays on its frame when the edit moves.
+    public var shot: String?
+    public var into: Double?
+    public var text: String
+    /// Lines drawn on the picture: each x0, y0, x1, y1, … in 0…1 of the canvas, from its top left.
+    public var strokes: [[Double]]
+    /// When it was left (ISO 8601, UTC).
+    public var at: String?
+
+    public init(id: String, time: Double, shot: String? = nil, into: Double? = nil, text: String = "", strokes: [[Double]] = [], at: String? = nil) {
+        self.id = id; self.time = time; self.shot = shot; self.into = into; self.text = text; self.strokes = strokes; self.at = at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.value(.id, Project.newID("n"))
+        time = try c.value(.time, 0.0)
+        shot = try c.decodeIfPresent(String.self, forKey: .shot)
+        into = try c.decodeIfPresent(Double.self, forKey: .into)
+        text = try c.value(.text, "")
+        strokes = try c.value(.strokes, [[Double]]())
+        at = try c.decodeIfPresent(String.self, forKey: .at)
+    }
+}
+
+extension Project {
+    /// Where a frame note is on the edit now: on its shot's frame while that shot is there, else where it was left.
+    public func time(of note: FrameNote) -> Double {
+        guard let id = note.shot, let into = note.into, let s = (shots + layers).first(where: { $0.id == id }) else { return note.time }
+        return s.start + min(max(0, into), max(0, s.end - s.start - 0.01))
     }
 }
 
