@@ -447,6 +447,10 @@ struct Look: Equatable, Codable {
     @Published var cropShot: String?
     /// The shot whose covered zones are being drawn on the picture («Закрыть текст»).
     @Published var coverShot: String?
+    /// «Пометка»: a note for Claude is being written and drawn on the paused picture.
+    @Published var frameNoting = false
+    /// ↩ while a note is drawn (the field not in use): bumped, the note is kept.
+    @Published var noteCommit = 0
     /// The Trustpilot reviews for the Graphics tab, once read; `reviewsMissing` when none were found.
     @Published var reviews: ReviewLibrary?
     @Published var reviewsMissing = false

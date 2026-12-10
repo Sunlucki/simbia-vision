@@ -169,6 +169,7 @@ extension Project {
         p.filters = []
         p.audio = audio.map { var a = $0; a.label = nil; a.issues = []; a.note = nil; return a }   // marks on sound don't change it
         p.lanes = lanes.map { $0.map { var l = $0; l.name = nil; return l } }
+        p.frameNotes = nil                     // notes for Claude are drawn over the player
         p.titles = titles.map { TitleItem(id: "", style: $0.style, text: "", start: $0.start, duration: $0.duration, blur: $0.blur) }
         return p
     }

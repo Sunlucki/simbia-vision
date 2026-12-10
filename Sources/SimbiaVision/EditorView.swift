@@ -65,7 +65,19 @@ struct VideoStage: View {
                     CoverOverlay(job: job, shot: shot)
                         .frame(width: frame.width, height: frame.height)
                         .position(x: frame.midX, y: frame.midY)
+                } else if job.frameNoting, job.project != nil {
+                    NoteOverlay(job: job)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
                 } else if job.project != nil {
+                    NoteMarks(job: job, clock: job.clock)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                        .allowsHitTesting(false)
+                    NoteButton(job: job, clock: job.clock)
+                        .padding(12)
+                        .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+                        .position(x: frame.midX, y: frame.midY)
                     HStack(spacing: 8) {
                         CoverButton(job: job, clock: job.clock)
                         CropButton(job: job, clock: job.clock)

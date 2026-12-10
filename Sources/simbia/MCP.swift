@@ -52,7 +52,8 @@ enum MCPServer {
     are handled). Captions come from the voice with captions_from_voice: pass the exact script as `script` so the \
     words are the script's and only the timing comes from the voice; it lists script words the voice doesn't say. \
     Then fix_project and check_project until it ends with OK, look with frames, and only then export_project. \
-    Never rebuild a project the person has edited in the app (journal entries by app): change only what the task names.
+    Never rebuild a project the person has edited in the app (journal entries by app): change only what the task names. \
+    check_project lists the notes the person left on frames (✎): frame_notes shows each on its frame; fix it, then take it out of `frameNotes`.
     """
 
     // MARK: Tools
@@ -86,6 +87,8 @@ enum MCPServer {
         ["name": "frames", "description": "The finished picture at the given seconds, as images (captions and titles on, unless overlays is false).",
          "inputSchema": schema(["project": projectArg, "times": ["type": "array", "items": ["type": "number"]], "overlays": ["type": "boolean"],
                                 "workspace": workspaceArg], required: ["project", "times"])],
+        ["name": "frame_notes", "description": "What the person marked on frames of the edit for you («Пометка» in the app): the words and, as images, each frame with their drawing on it. Fix what a note says, then take it out of the project's `frameNotes` with save_project.",
+         "inputSchema": schema(["project": projectArg, "workspace": workspaceArg], required: ["project"])],
         ["name": "export_project", "description": "Renders the finished video (picture, captions, titles, mix at -14 LUFS) into the workspace's exports folder, or to `output`. Takes about as long as the video, or longer.",
          "inputSchema": schema(["project": projectArg, "output": ["type": "string"], "workspace": workspaceArg], required: ["project"])],
         ["name": "journal", "description": "Who changed which project and what, newest first (by app = the person, by claude = Claude).",
@@ -244,6 +247,24 @@ enum MCPServer {
                 }
             }
             return (content.isEmpty ? text("no frames came out:\n" + r.output) : content, content.isEmpty)
+
+        case "frame_notes":
+            guard let url = projectURL() else { return noProject }
+            let dir = FileManager.default.temporaryDirectory.appending(path: "simbia-notes-\(UUID().uuidString.prefix(8))")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let r = await simbia(["notes", url.path, dir.appending(path: "note").path])
+            guard r.status == 0 else { return (text(r.output), true) }
+            var content: Content = [["type": "text", "text": r.output.replacingOccurrences(of: dir.path + "/", with: "")]]
+            for png in ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).sorted(by: { $0.path < $1.path }).prefix(12)
+            where png.pathExtension == "png" {
+                let small = dir.appending(path: png.deletingPathExtension().lastPathComponent + ".jpg")
+                _ = await run("/usr/bin/sips", ["-Z", "960", "-s", "format", "jpeg", png.path, "--out", small.path])
+                if let data = try? Data(contentsOf: small) {
+                    content.append(["type": "text", "text": png.lastPathComponent])
+                    content.append(["type": "image", "data": data.base64EncodedString(), "mimeType": "image/jpeg"])
+                }
+            }
+            return (content, false)
 
         case "export_project":
             guard let url = projectURL() else { return noProject }

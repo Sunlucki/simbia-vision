@@ -314,6 +314,7 @@ private struct KeyCommands: NSViewRepresentable {
                 return false
             }
             if job.coverShot != nil, key == 53 { job.coverShot = nil; return true }        // Esc closes «Закрыть текст»
+            if job.frameNoting { if key == 53 { job.frameNoting = false; return true }; if key == 36 || key == 76 { job.noteCommit += 1; return true }; return false }   // «Пометка»: Esc leaves it, nothing else moves the edit
             if key == 53, job.drawer != nil, job.cropShot == nil, job.selection.count < 2 { job.openDrawer(nil); return true }   // Esc folds the drawer
             guard job.editorReady, job.cropShot == nil, job.coverShot == nil else { return false }   // cropping: ↩ and Esc go to its buttons
             if modifiers == .command {

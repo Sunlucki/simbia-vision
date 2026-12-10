@@ -35,6 +35,7 @@ let usage = """
 usage:
   simbia check <project.simbia>
   simbia frame <project.simbia> <t,t,...> <out-prefix> [--no-overlay]
+  simbia notes <project.simbia> [out-prefix]     the editor's notes on frames; with a prefix, each drawn on its frame (PNG)
   simbia export <project.simbia> <out.mp4> [--short 480|720|1080|1440|2160] [--mbps N]
   simbia overlay <project.simbia> <t,t,...> <out-prefix> [--style sN]
   simbia captions <project.simbia> [--clip id]... [--style sN] [--script file] [--locale en-US]
@@ -128,6 +129,9 @@ case "check":
     print("  captions \(project.captions.style): \(project.captions.chunks.count) chunks, \(words) words, \(project.captions.chunks.flatMap(\.words).filter(\.accent).count) accents")
     print("  titles: " + project.titles.map { "\($0.style) \"\($0.text)\" @\(String(format: "%.2f", $0.start))" }.joined(separator: ", "))
     print("  revision \(project.revision) by \(project.savedBy)")
+    for note in project.frameNotes ?? [] {            // what the editor marked on frames for Claude («Пометка»): see them with `notes`
+        print("  ✎ \(String(format: "%6.2f", project.time(of: note)))  frame note \(note.id): \(note.text.isEmpty ? "(a drawing, no words)" : note.text)\(note.strokes.isEmpty ? "" : " [drawing]")")
+    }
     let problems = project.problems(relativeTo: url)
     // worth fixing before delivery, but nothing that stops a render (missing files are problems already)
     let voice = await VoiceActivity.of(project, projectURL: url)
@@ -234,6 +238,55 @@ case "playtap":                                     // what the preview player r
     do { try await playTap(project, url: url, out: URL(fileURLWithPath: args[2]), from: from,
                            seconds: args.count > 4 ? Double(args[4]) ?? project.duration - from : project.duration - from, retarget: retarget) }
     catch { fail("playtap: \(error.localizedDescription)") }
+
+case "notes":                                      // the editor's notes on frames («Пометка»): where, what; with a prefix each drawn on its frame
+    guard args.count >= 2 else { fail("simbia notes <project.simbia> [out-prefix]") }
+    let (project, url) = load(args[1])
+    let notes = project.frameNotes ?? []
+    guard !notes.isEmpty else { print("no frame notes"); exit(0) }
+    do {
+        var generator: AVAssetImageGenerator?
+        if args.count > 2 {
+            let built = try await project.composition(projectURL: url, overlay: true)
+            await built.context.prepareEdges()
+            let renderer = OverlayRenderer(project: project)
+            let canvas = CGSize(width: project.canvas.width, height: project.canvas.height)
+            built.context.overlay = { cg, t in renderer.draw(in: cg, size: canvas, time: t, flipped: false) }
+            let g = AVAssetImageGenerator(asset: built.asset)
+            g.videoComposition = built.video
+            g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+            generator = g
+        }
+        let order = project.shots.sorted { $0.start < $1.start }
+        for note in notes {
+            let t = project.time(of: note)
+            let k = order.firstIndex { $0.id == note.shot }
+            let on = k.map { "shot \($0 + 1) \(order[$0].id)" + (order[$0].label.map { " «\($0)»" } ?? "") } ?? "no shot"
+            var line = "\(note.id)  \(String(format: "%.2f", t)) s  \(on)  lines \(note.strokes.count)  \(note.text.isEmpty ? "(no words)" : note.text)"
+            if let generator {
+                let (image, _) = try await generator.image(at: CMTime(seconds: t, preferredTimescale: 600))
+                let w = image.width, h = image.height
+                guard let cg = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { fail("notes: no context") }
+                cg.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                cg.setLineCap(.round); cg.setLineJoin(.round)
+                for (width, colour) in [(Double(w) * 0.008 + 3, CGColor(red: 0, green: 0, blue: 0, alpha: 0.45)), (Double(w) * 0.008, CGColor(red: 1, green: 0.23, blue: 0.19, alpha: 1))] {
+                    cg.setLineWidth(width); cg.setStrokeColor(colour)
+                    for s in note.strokes where s.count >= 2 {
+                        cg.beginPath()
+                        cg.move(to: CGPoint(x: s[0] * Double(w), y: (1 - s[1]) * Double(h)))
+                        var i = 2
+                        while i + 1 < s.count { cg.addLine(to: CGPoint(x: s[i] * Double(w), y: (1 - s[i + 1]) * Double(h))); i += 2 }
+                        if s.count == 2 { cg.addLine(to: CGPoint(x: s[0] * Double(w) + 1, y: (1 - s[1]) * Double(h))) }
+                        cg.strokePath()
+                    }
+                }
+                let out = URL(fileURLWithPath: "\(args[2])_\(note.id).png")
+                if let made = cg.makeImage() { try writePNG(made, to: out); line += "  → \(out.path)" }
+            }
+            print(line)
+        }
+    } catch { fail("notes: \(error.localizedDescription)") }
 
 case "frame":
     guard args.count >= 4 else { fail(usage) }
