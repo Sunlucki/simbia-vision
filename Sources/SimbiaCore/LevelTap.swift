@@ -39,6 +39,7 @@ public final class LevelTap: @unchecked Sendable {
     // for the sound watchdog: when (uptime) the player last asked this tap for a buffer, and last gave it one with a time
     private var asked = 0.0, timed = 0.0, untimed = 0
     private var lastStart = Double.nan, lastGain: Float = 0, peakIn: Float = 0, peakOut: Float = 0
+    private var loudIn = 0.0, loudOut = 0.0
 
     /// For the log: the edit time the last buffer was taken to start at, the level it got, and the loudest sample in and
     /// out since the last look.
@@ -59,6 +60,11 @@ public final class LevelTap: @unchecked Sendable {
     public func health() -> (asked: Double, timed: Double, untimed: Int) {
         let now = ProcessInfo.processInfo.systemUptime
         return lock.withLock { (now - asked, now - timed, untimed) }
+    }
+    /// Seconds since this track last had a sample above nothing coming in, and going out.
+    public func lastLoud() -> (into: Double, out: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock { (now - loudIn, now - loudOut) }
     }
     /// For `simbia playtap`: what the tap let through (the left channel), with the edit time of its first sample.
     public var record = false
@@ -147,7 +153,11 @@ public final class LevelTap: @unchecked Sendable {
             var i = 0
             while i < n { let v = abs(d[i * stride]); if v > loudIn { loudIn = v }; let w = v * gains[i]; if w > loudOut { loudOut = w }; i += 8 }
         }
-        lock.withLock { lastStart = start; lastGain = gains.last ?? 0; peakIn = max(peakIn, loudIn); peakOut = max(peakOut, loudOut) }
+        lock.withLock {
+            lastStart = start; lastGain = gains.last ?? 0; peakIn = max(peakIn, loudIn); peakOut = max(peakOut, loudOut)
+            if loudIn > 0.0005 { self.loudIn = uptime }
+            if loudOut > 0.0005 { self.loudOut = uptime }
+        }
         if interleaved {
             guard let d = list[0].mData?.assumingMemoryBound(to: Float.self) else { return }
             for i in 0..<n { for c in 0..<channels { d[i * channels + c] *= gains[i] } }

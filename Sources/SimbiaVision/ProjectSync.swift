@@ -64,7 +64,7 @@ struct SyncStatus: Equatable {
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
     /// The sound watchdog: since when the preview plays without a break, and when it last stepped in.
-    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false
+    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false, soundWrong = 0
     var buildTask: Task<Void, Never>?
     /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
     var copyTask: Task<Void, Never>?
@@ -623,20 +623,28 @@ extension Job {
         // playhead, its level, the loudest sample in and out
         var wrong: [String] = []
         var lines: [String] = []
-        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
+        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) {
             let h = tap.heard()
             let line = String(format: "%d clock %+.2f level %.3f in %.4f out %.4f", id, h.time - t, h.gain, h.peakIn, h.peakOut)
             lines.append(line)
+            guard tap.sounds(at: t - 2) else { continue }
             if abs(h.time - t) > 1.5 || h.time.isNaN || (h.peakIn > 0.0005 && h.peakOut < h.peakIn * 0.0005) { wrong.append(line) }
         }
-        if !sync.soundNoted { sync.soundNoted = true; appendLog(String(format: "Sound at %.2f s, device %@: ", t, Self.outputDevice()) + lines.joined(separator: "; ")) }
+        if !sync.soundNoted {
+            sync.soundNoted = true
+            appendLog(String(format: "Sound at %.2f s, device %@, player volume %.2f%@: ", t, Self.outputDevice(), player.volume, player.isMuted ? " MUTED" : "") + lines.joined(separator: "; "))
+        }
+        // a jump while it plays leaves a track's clock at the old place for a moment: wrong only when it stays so
+        sync.soundWrong = wrong.isEmpty ? 0 : sync.soundWrong + 1
         guard now.timeIntervalSince(sync.soundAsked) > 4 else { return }
-        if !wrong.isEmpty {
+        if sync.soundWrong >= 4 {
             sync.soundAsked = now
+            sync.soundWrong = 0
             appendLog(String(format: "Sound wrong at %.2f s: ", t) + wrong.joined(separator: "; ") + " — asked again")
             player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
             return
         }
+        guard wrong.isEmpty else { return }
         var dead: [String] = []
         for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
             let h = tap.health()
@@ -646,6 +654,37 @@ extension Job {
         sync.soundAsked = now
         appendLog(String(format: "Sound stalled at %.2f s: no sound from track ", t) + dead.joined(separator: ", ") + " of \(taps.count) — asked again")
         player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// «Звук пропал»: everything the preview's sound depends on, written to the log at the moment the person hears
+    /// the fault — the player, its item and sound tracks, each track's tap, the output device.
+    func reportSound() {
+        let at = currentTime, item = player.currentItem
+        var parts: [String] = []
+        parts.append(String(format: "at %.2f s, %@, rate %.2f, status %d%@, volume %.2f%@", at, isPlaying ? "playing" : "paused", player.rate,
+                            player.timeControlStatus.rawValue, player.reasonForWaitingToPlay.map { " waiting: \($0.rawValue)" } ?? "",
+                            player.volume, player.isMuted ? " MUTED" : ""))
+        parts.append("device \(Self.outputDevice()), player device \(player.audioOutputDeviceUniqueID ?? "default")")
+        if let item {
+            parts.append(String(format: "item %@, at %.2f s, mix %@ (%d), pitch %@, error %@", item.status == .readyToPlay ? "ready" : item.status == .failed ? "failed" : "unknown",
+                                item.currentTime().seconds, item.audioMix == nil ? "NONE" : "set", item.audioMix?.inputParameters.count ?? 0,
+                                item.audioTimePitchAlgorithm.rawValue, item.error?.localizedDescription ?? "-"))
+            let sound = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+            parts.append("sound tracks \(sound.count), off: " + { $0.isEmpty ? "none" : $0 }(sound.filter { !$0.isEnabled }.compactMap { $0.assetTrack.map { String($0.trackID) } }.joined(separator: " ")))
+        } else { parts.append("NO ITEM") }
+        parts.append("rebuilding \(sync.rebuilding), seek pending \(sync.seekPending)")
+        if let project {
+            let lanes = (project.lanes ?? []).enumerated().filter { $0.element.mute || $0.element.solo }.map { "\($0.offset)\($0.element.mute ? " mute" : "")\($0.element.solo ? " solo" : "")" }
+            parts.append("lanes: " + (lanes.isEmpty ? "none muted or solo" : lanes.joined(separator: ", ")))
+        }
+        for (id, tap) in (sync.built?.taps ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard tap.sounds(at: at) else { continue }                // the tracks with a clip under the playhead
+            let h = tap.heard(), w = tap.health(), loud = tap.lastLoud()
+            parts.append(String(format: "%d clock %+.2f level %.3f, signal in %.1f s ago, out %.1f s ago, asked %.1f s ago, timed %.1f s ago, %d untimed", id,
+                                h.time - at, h.gain, min(loud.into, 9999), min(loud.out, 9999), min(w.asked, 9999), min(w.timed, 9999), w.untimed))
+        }
+        appendLog("Sound report: " + parts.joined(separator: " | "))
+        show(t("Состояние звука записано в журнал", "The sound's state is written to the log", "L'état du son est noté dans le journal"), isError: false)
     }
 
     /// The system's output device and its sample rate, for the log.

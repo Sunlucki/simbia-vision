@@ -93,6 +93,10 @@ import UniformTypeIdentifiers
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(job.titleToAlignTo == nil || job.textEditing)
                 }
+                CommandGroup(after: .help) {
+                    Button(job.t("Звук пропал — записать в журнал", "Sound Is Gone — Write to the Log", "Plus de son — noter dans le journal")) { job.reportSound() }
+                        .keyboardShortcut("s", modifiers: [.control, .option])
+                }
             }
     }
 

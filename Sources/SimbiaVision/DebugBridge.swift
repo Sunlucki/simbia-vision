@@ -149,6 +149,7 @@ import SimbiaCore
         case "seek":
             guard parts.count > 1, let t = Double(parts[1]) else { return "time?" }
             job.seek(t); return "at \(t)"
+        case "soundreport": job.reportSound(); return "reported"
         case "play": job.play(); return "playing"
         case "pause": job.player.pause(); return "paused"
         case "undo": job.undo(); return "undone"
