@@ -1,3 +1,4 @@
+import CoreAudio
 import AppKit
 import AVFoundation
 import Combine
@@ -63,7 +64,7 @@ struct SyncStatus: Equatable {
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
     /// The sound watchdog: since when the preview plays without a break, and when it last stepped in.
-    var soundSince: Date?, soundAsked = Date.distantPast
+    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false
     var buildTask: Task<Void, Never>?
     /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
     var copyTask: Task<Void, Never>?
@@ -613,11 +614,29 @@ extension Job {
     /// Playing, yet a track with a clip under the playhead gives no sound for 1.5 s (the player stopped asking its
     /// tap, or hands it buffers without a time): written to the log, and the sound asked for again with a seek.
     func watchSound() {
-        guard isPlaying, player.timeControlStatus == .playing, player.rate == 1, !sync.rebuilding, let taps = sync.built?.taps, !taps.isEmpty else { sync.soundSince = nil; return }
+        guard isPlaying, player.timeControlStatus == .playing, player.rate == 1, !sync.rebuilding, let taps = sync.built?.taps, !taps.isEmpty else { sync.soundSince = nil; sync.soundNoted = false; return }
         let now = Date()
-        guard let since = sync.soundSince else { sync.soundSince = now; return }
-        guard now.timeIntervalSince(since) > 2.5, now.timeIntervalSince(sync.soundAsked) > 4 else { return }
+        guard let since = sync.soundSince else { sync.soundSince = now; for tap in taps.values { _ = tap.heard() }; return }
+        guard now.timeIntervalSince(since) > 2.5 else { return }
         let t = currentTime
+        // once per stretch of playing, 2.5 s in: what each track that should sound is doing — its clock against the
+        // playhead, its level, the loudest sample in and out
+        var wrong: [String] = []
+        var lines: [String] = []
+        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
+            let h = tap.heard()
+            let line = String(format: "%d clock %+.2f level %.3f in %.4f out %.4f", id, h.time - t, h.gain, h.peakIn, h.peakOut)
+            lines.append(line)
+            if abs(h.time - t) > 1.5 || h.time.isNaN || (h.peakIn > 0.0005 && h.peakOut < h.peakIn * 0.0005) { wrong.append(line) }
+        }
+        if !sync.soundNoted { sync.soundNoted = true; appendLog(String(format: "Sound at %.2f s, device %@: ", t, Self.outputDevice()) + lines.joined(separator: "; ")) }
+        guard now.timeIntervalSince(sync.soundAsked) > 4 else { return }
+        if !wrong.isEmpty {
+            sync.soundAsked = now
+            appendLog(String(format: "Sound wrong at %.2f s: ", t) + wrong.joined(separator: "; ") + " — asked again")
+            player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+            return
+        }
         var dead: [String] = []
         for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
             let h = tap.health()
@@ -627,6 +646,22 @@ extension Job {
         sync.soundAsked = now
         appendLog(String(format: "Sound stalled at %.2f s: no sound from track ", t) + dead.joined(separator: ", ") + " of \(taps.count) — asked again")
         player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// The system's output device and its sample rate, for the log.
+    static func outputDevice() -> String {
+        var id = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr else { return "?" }
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        address.mSelector = kAudioObjectPropertyName
+        _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &name)
+        var rate = Float64(0)
+        size = UInt32(MemoryLayout<Float64>.size)
+        address.mSelector = kAudioDevicePropertyNominalSampleRate
+        _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate)
+        return "\(name?.takeRetainedValue() as String? ?? "?") \(Int(rate)) Hz"
     }
 
     func rebuildIfPictureChanged() {

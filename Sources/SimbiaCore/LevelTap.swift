@@ -38,6 +38,13 @@ public final class LevelTap: @unchecked Sendable {
     private var told = Double.nan, toldFrames = 0
     // for the sound watchdog: when (uptime) the player last asked this tap for a buffer, and last gave it one with a time
     private var asked = 0.0, timed = 0.0, untimed = 0
+    private var lastStart = Double.nan, lastGain: Float = 0, peakIn: Float = 0, peakOut: Float = 0
+
+    /// For the log: the edit time the last buffer was taken to start at, the level it got, and the loudest sample in and
+    /// out since the last look.
+    public func heard() -> (time: Double, gain: Float, peakIn: Float, peakOut: Float) {
+        lock.withLock { defer { peakIn = 0; peakOut = 0 }; return (lastStart, lastGain, peakIn, peakOut) }
+    }
 
     /// Whether a clip of this track sounds at `t` on the edit (a level above nothing).
     public func sounds(at t: Double) -> Bool {
@@ -134,6 +141,13 @@ public final class LevelTap: @unchecked Sendable {
             gains[i] = v
         }
         if before != nil { lock.withLock { if generation == made { glide = g; if g >= 1 { gliding = nil } } } }
+        var loudIn: Float = 0, loudOut: Float = 0
+        if let d = list[0].mData?.assumingMemoryBound(to: Float.self) {
+            let stride = interleaved ? channels : 1
+            var i = 0
+            while i < n { let v = abs(d[i * stride]); if v > loudIn { loudIn = v }; let w = v * gains[i]; if w > loudOut { loudOut = w }; i += 8 }
+        }
+        lock.withLock { lastStart = start; lastGain = gains.last ?? 0; peakIn = max(peakIn, loudIn); peakOut = max(peakOut, loudOut) }
         if interleaved {
             guard let d = list[0].mData?.assumingMemoryBound(to: Float.self) else { return }
             for i in 0..<n { for c in 0..<channels { d[i * channels + c] *= gains[i] } }
