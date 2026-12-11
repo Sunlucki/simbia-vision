@@ -36,10 +36,27 @@ public final class LevelTap: @unchecked Sendable {
     private var rate = 48_000.0, channels = 2, interleaved = false
     private let late: Bool
     private var told = Double.nan, toldFrames = 0
+    // for the sound watchdog: when (uptime) the player last asked this tap for a buffer, and last gave it one with a time
+    private var asked = 0.0, timed = 0.0, untimed = 0
+
+    /// Whether a clip of this track sounds at `t` on the edit (a level above nothing).
+    public func sounds(at t: Double) -> Bool {
+        let now = lock.withLock { levels }
+        guard now.clips.contains(where: { $0.clip.start <= t && t < $0.clip.start + $0.span }) else { return false }
+        var k = 0
+        return now.value(at: t, from: &k) > 0.0005
+    }
+
+    /// Seconds since the player last asked this tap for sound, since it last gave a buffer with a time, and how many
+    /// buffers in a row came without one (those stay silent).
+    public func health() -> (asked: Double, timed: Double, untimed: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock { (now - asked, now - timed, untimed) }
+    }
     /// For `simbia playtap`: what the tap let through (the left channel), with the edit time of its first sample.
     public var record = false
     private var recorded: [(start: Double, samples: [Float])] = []
-    public func takeRecorded() -> [(start: Double, samples: [Float])] { lock.withLock { recorded } }
+    public func takeRecorded() -> [(start: Double, samples: [Float])] { lock.withLock { defer { recorded = [] }; return recorded } }
     public var sampleRate: Double { rate }
 
     /// `late`: the tap sits after the mix's effects. The player starts a track with a tap before them 0.3 s later
@@ -84,6 +101,8 @@ public final class LevelTap: @unchecked Sendable {
         // A buffer without a time (the first after a start or a seek: the player's silent preroll) stays silent. (A tap
         // after the mix's effects is told the buffer before's time; this one, before them, its own — measured.)
         let known = reported.isNumeric
+        let uptime = ProcessInfo.processInfo.systemUptime
+        lock.withLock { asked = uptime; if known { timed = uptime; untimed = 0 } else { untimed += 1 } }
         var start = reported.seconds
         guard known else {
             told = .nan

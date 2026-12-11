@@ -62,6 +62,8 @@ struct SyncStatus: Equatable {
     var issueRun = 0
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
+    /// The sound watchdog: since when the preview plays without a break, and when it last stepped in.
+    var soundSince: Date?, soundAsked = Date.distantPast
     var buildTask: Task<Void, Never>?
     /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
     var copyTask: Task<Void, Never>?
@@ -596,6 +598,7 @@ extension Job {
     /// Playing, yet no new picture for two seconds (the compositor stalled): written to the log with the player's
     /// state, and the frame asked for again with a seek to where the playhead is.
     func watchPreview() {
+        watchSound()
         let drawn = SimbiaCompositor.framesDrawn
         guard isPlaying, player.timeControlStatus == .playing, drawn == sync.stall.frames else { sync.stall = (drawn, Date()); return }
         guard Date().timeIntervalSince(sync.stall.since) > 2 else { return }
@@ -604,6 +607,25 @@ extension Job {
                          item?.status == .readyToPlay ? "ready" : item?.status == .failed ? "failed" : "unknown",
                          item?.error?.localizedDescription ?? "-"))
         sync.stall = (drawn, Date())
+        player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Playing, yet a track with a clip under the playhead gives no sound for 1.5 s (the player stopped asking its
+    /// tap, or hands it buffers without a time): written to the log, and the sound asked for again with a seek.
+    func watchSound() {
+        guard isPlaying, player.timeControlStatus == .playing, player.rate == 1, !sync.rebuilding, let taps = sync.built?.taps, !taps.isEmpty else { sync.soundSince = nil; return }
+        let now = Date()
+        guard let since = sync.soundSince else { sync.soundSince = now; return }
+        guard now.timeIntervalSince(since) > 2.5, now.timeIntervalSince(sync.soundAsked) > 4 else { return }
+        let t = currentTime
+        var dead: [String] = []
+        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
+            let h = tap.health()
+            if h.timed > 1.5 { dead.append(String(format: "%d (asked %.1f s ago, timed %.1f s ago, %d untimed)", id, min(h.asked, 9999), min(h.timed, 9999), h.untimed)) }
+        }
+        guard !dead.isEmpty else { return }
+        sync.soundAsked = now
+        appendLog(String(format: "Sound stalled at %.2f s: no sound from track ", t) + dead.joined(separator: ", ") + " of \(taps.count) — asked again")
         player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
