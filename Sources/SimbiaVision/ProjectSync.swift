@@ -64,7 +64,7 @@ struct SyncStatus: Equatable {
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
     /// The sound watchdog: since when the preview plays without a break, and when it last stepped in.
-    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false, soundWrong = 0
+    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false, soundWrong = 0, soundDevice = ""
     var buildTask: Task<Void, Never>?
     /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
     var copyTask: Task<Void, Never>?
@@ -614,6 +614,17 @@ extension Job {
     /// Playing, yet a track with a clip under the playhead gives no sound for 1.5 s (the player stopped asking its
     /// tap, or hands it buffers without a time): written to the log, and the sound asked for again with a seek.
     func watchSound() {
+        // the system moved the sound to another output (headphones dropped off, a screen plugged in): said on screen —
+        // from the editor it looks like the sound went missing
+        let device = Self.outputDevice()
+        if device != sync.soundDevice {
+            if !sync.soundDevice.isEmpty {
+                appendLog("Sound output changed: \(sync.soundDevice) → \(device)")
+                let name = device.split(separator: " ").dropLast(2).joined(separator: " ")
+                show(t("Звук теперь идёт на «\(name)»", "Sound now plays through “\(name)”", "Le son sort maintenant sur « \(name) »"), isError: true)
+            }
+            sync.soundDevice = device
+        }
         guard isPlaying, player.timeControlStatus == .playing, player.rate == 1, !sync.rebuilding, let taps = sync.built?.taps, !taps.isEmpty else { sync.soundSince = nil; sync.soundNoted = false; return }
         let now = Date()
         guard let since = sync.soundSince else { sync.soundSince = now; for tap in taps.values { _ = tap.heard() }; return }
