@@ -395,7 +395,10 @@ extension Project {
             if live {
                 let levels = LevelTap.Levels(clips: lane.clips.map { ($0.clip, $0.span, $0.clip.duck ? envelope?.curve($0.clip) : nil) },
                                              panLaw: lane.panLaw)
-                let tap = LevelTap(levels, late: !stretched)
+                // before the mix's effects, always: a tap after them (it started 0.3 s sooner) went on working after a
+                // pause or a jump — signal in, signal out — while nothing reached the system's output (measured on the
+                // app's real output, 17.12: silent after every pause; before the effects never)
+                let tap = LevelTap(levels)
                 let made = AVMutableAudioMixInputParameters()
                 made.trackID = lane.track.trackID
                 made.audioTapProcessor = tap.takeProcessor()

@@ -36,10 +36,40 @@ public final class LevelTap: @unchecked Sendable {
     private var rate = 48_000.0, channels = 2, interleaved = false
     private let late: Bool
     private var told = Double.nan, toldFrames = 0
+    // for the sound watchdog: when (uptime) the player last asked this tap for a buffer, and last gave it one with a time
+    private var asked = 0.0, timed = 0.0, untimed = 0
+    private var lastStart = Double.nan, lastGain: Float = 0, peakIn: Float = 0, peakOut: Float = 0
+    private var loudIn = 0.0, loudOut = 0.0
+
+    /// For the log: the edit time the last buffer was taken to start at, the level it got, and the loudest sample in and
+    /// out since the last look.
+    public func heard() -> (time: Double, gain: Float, peakIn: Float, peakOut: Float) {
+        lock.withLock { defer { peakIn = 0; peakOut = 0 }; return (lastStart, lastGain, peakIn, peakOut) }
+    }
+
+    /// Whether a clip of this track sounds at `t` on the edit (a level above nothing).
+    public func sounds(at t: Double) -> Bool {
+        let now = lock.withLock { levels }
+        guard now.clips.contains(where: { $0.clip.start <= t && t < $0.clip.start + $0.span }) else { return false }
+        var k = 0
+        return now.value(at: t, from: &k) > 0.0005
+    }
+
+    /// Seconds since the player last asked this tap for sound, since it last gave a buffer with a time, and how many
+    /// buffers in a row came without one (those stay silent).
+    public func health() -> (asked: Double, timed: Double, untimed: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock { (now - asked, now - timed, untimed) }
+    }
+    /// Seconds since this track last had a sample above nothing coming in, and going out.
+    public func lastLoud() -> (into: Double, out: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock { (now - loudIn, now - loudOut) }
+    }
     /// For `simbia playtap`: what the tap let through (the left channel), with the edit time of its first sample.
     public var record = false
     private var recorded: [(start: Double, samples: [Float])] = []
-    public func takeRecorded() -> [(start: Double, samples: [Float])] { lock.withLock { recorded } }
+    public func takeRecorded() -> [(start: Double, samples: [Float])] { lock.withLock { defer { recorded = [] }; return recorded } }
     public var sampleRate: Double { rate }
 
     /// `late`: the tap sits after the mix's effects. The player starts a track with a tap before them 0.3 s later
@@ -84,6 +114,8 @@ public final class LevelTap: @unchecked Sendable {
         // A buffer without a time (the first after a start or a seek: the player's silent preroll) stays silent. (A tap
         // after the mix's effects is told the buffer before's time; this one, before them, its own — measured.)
         let known = reported.isNumeric
+        let uptime = ProcessInfo.processInfo.systemUptime
+        lock.withLock { asked = uptime; if known { timed = uptime; untimed = 0 } else { untimed += 1 } }
         var start = reported.seconds
         guard known else {
             told = .nan
@@ -115,6 +147,17 @@ public final class LevelTap: @unchecked Sendable {
             gains[i] = v
         }
         if before != nil { lock.withLock { if generation == made { glide = g; if g >= 1 { gliding = nil } } } }
+        var loudIn: Float = 0, loudOut: Float = 0
+        if let d = list[0].mData?.assumingMemoryBound(to: Float.self) {
+            let stride = interleaved ? channels : 1
+            var i = 0
+            while i < n { let v = abs(d[i * stride]); if v > loudIn { loudIn = v }; let w = v * gains[i]; if w > loudOut { loudOut = w }; i += 8 }
+        }
+        lock.withLock {
+            lastStart = start; lastGain = gains.last ?? 0; peakIn = max(peakIn, loudIn); peakOut = max(peakOut, loudOut)
+            if loudIn > 0.0005 { self.loudIn = uptime }
+            if loudOut > 0.0005 { self.loudOut = uptime }
+        }
         if interleaved {
             guard let d = list[0].mData?.assumingMemoryBound(to: Float.self) else { return }
             for i in 0..<n { for c in 0..<channels { d[i * channels + c] *= gains[i] } }

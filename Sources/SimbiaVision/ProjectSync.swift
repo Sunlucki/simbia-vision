@@ -1,3 +1,4 @@
+import CoreAudio
 import AppKit
 import AVFoundation
 import Combine
@@ -62,6 +63,8 @@ struct SyncStatus: Equatable {
     var issueRun = 0
     /// Frames drawn when the preview was last seen getting new ones, and since when it hasn't.
     var stall: (frames: Int, since: Date) = (0, Date())
+    /// The sound watchdog: since when the preview plays without a break, and when it last stepped in.
+    var soundSince: Date?, soundAsked = Date.distantPast, soundNoted = false, soundWrong = 0, soundDevice = ""
     var buildTask: Task<Void, Never>?
     /// The quick copies of the edit's clips being made for the preview (`PreviewProxy`), and for which files.
     var copyTask: Task<Void, Never>?
@@ -596,6 +599,7 @@ extension Job {
     /// Playing, yet no new picture for two seconds (the compositor stalled): written to the log with the player's
     /// state, and the frame asked for again with a seek to where the playhead is.
     func watchPreview() {
+        watchSound()
         let drawn = SimbiaCompositor.framesDrawn
         guard isPlaying, player.timeControlStatus == .playing, drawn == sync.stall.frames else { sync.stall = (drawn, Date()); return }
         guard Date().timeIntervalSince(sync.stall.since) > 2 else { return }
@@ -605,6 +609,109 @@ extension Job {
                          item?.error?.localizedDescription ?? "-"))
         sync.stall = (drawn, Date())
         player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Playing, yet a track with a clip under the playhead gives no sound for 1.5 s (the player stopped asking its
+    /// tap, or hands it buffers without a time): written to the log, and the sound asked for again with a seek.
+    func watchSound() {
+        // the system moved the sound to another output (headphones dropped off, a screen plugged in): said on screen —
+        // from the editor it looks like the sound went missing
+        let device = Self.outputDevice()
+        if device != sync.soundDevice {
+            if !sync.soundDevice.isEmpty {
+                appendLog("Sound output changed: \(sync.soundDevice) → \(device)")
+                let name = device.split(separator: " ").dropLast(2).joined(separator: " ")
+                show(t("Звук теперь идёт на «\(name)»", "Sound now plays through “\(name)”", "Le son sort maintenant sur « \(name) »"), isError: true)
+            }
+            sync.soundDevice = device
+        }
+        guard isPlaying, player.timeControlStatus == .playing, player.rate == 1, !sync.rebuilding, let taps = sync.built?.taps, !taps.isEmpty else { sync.soundSince = nil; sync.soundNoted = false; return }
+        let now = Date()
+        guard let since = sync.soundSince else { sync.soundSince = now; for tap in taps.values { _ = tap.heard() }; return }
+        guard now.timeIntervalSince(since) > 2.5 else { return }
+        let t = currentTime
+        // once per stretch of playing, 2.5 s in: what each track that should sound is doing — its clock against the
+        // playhead, its level, the loudest sample in and out
+        var wrong: [String] = []
+        var lines: [String] = []
+        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) {
+            let h = tap.heard()
+            let line = String(format: "%d clock %+.2f level %.3f in %.4f out %.4f", id, h.time - t, h.gain, h.peakIn, h.peakOut)
+            lines.append(line)
+            guard tap.sounds(at: t - 2) else { continue }
+            if abs(h.time - t) > 1.5 || h.time.isNaN || (h.peakIn > 0.0005 && h.peakOut < h.peakIn * 0.0005) { wrong.append(line) }
+        }
+        if !sync.soundNoted {
+            sync.soundNoted = true
+            appendLog(String(format: "Sound at %.2f s, device %@, player volume %.2f%@: ", t, Self.outputDevice(), player.volume, player.isMuted ? " MUTED" : "") + lines.joined(separator: "; "))
+        }
+        // a jump while it plays leaves a track's clock at the old place for a moment: wrong only when it stays so
+        sync.soundWrong = wrong.isEmpty ? 0 : sync.soundWrong + 1
+        guard now.timeIntervalSince(sync.soundAsked) > 4 else { return }
+        if sync.soundWrong >= 4 {
+            sync.soundAsked = now
+            sync.soundWrong = 0
+            appendLog(String(format: "Sound wrong at %.2f s: ", t) + wrong.joined(separator: "; ") + " — asked again")
+            player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+            return
+        }
+        guard wrong.isEmpty else { return }
+        var dead: [String] = []
+        for (id, tap) in taps.sorted(by: { $0.key < $1.key }) where tap.sounds(at: t) && tap.sounds(at: t - 2) {
+            let h = tap.health()
+            if h.timed > 1.5 { dead.append(String(format: "%d (asked %.1f s ago, timed %.1f s ago, %d untimed)", id, min(h.asked, 9999), min(h.timed, 9999), h.untimed)) }
+        }
+        guard !dead.isEmpty else { return }
+        sync.soundAsked = now
+        appendLog(String(format: "Sound stalled at %.2f s: no sound from track ", t) + dead.joined(separator: ", ") + " of \(taps.count) — asked again")
+        player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// «Звук пропал»: everything the preview's sound depends on, written to the log at the moment the person hears
+    /// the fault — the player, its item and sound tracks, each track's tap, the output device.
+    func reportSound() {
+        let at = currentTime, item = player.currentItem
+        var parts: [String] = []
+        parts.append(String(format: "at %.2f s, %@, rate %.2f, status %d%@, volume %.2f%@", at, isPlaying ? "playing" : "paused", player.rate,
+                            player.timeControlStatus.rawValue, player.reasonForWaitingToPlay.map { " waiting: \($0.rawValue)" } ?? "",
+                            player.volume, player.isMuted ? " MUTED" : ""))
+        parts.append("device \(Self.outputDevice()), player device \(player.audioOutputDeviceUniqueID ?? "default")")
+        if let item {
+            parts.append(String(format: "item %@, at %.2f s, mix %@ (%d), pitch %@, error %@", item.status == .readyToPlay ? "ready" : item.status == .failed ? "failed" : "unknown",
+                                item.currentTime().seconds, item.audioMix == nil ? "NONE" : "set", item.audioMix?.inputParameters.count ?? 0,
+                                item.audioTimePitchAlgorithm.rawValue, item.error?.localizedDescription ?? "-"))
+            let sound = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+            parts.append("sound tracks \(sound.count), off: " + { $0.isEmpty ? "none" : $0 }(sound.filter { !$0.isEnabled }.compactMap { $0.assetTrack.map { String($0.trackID) } }.joined(separator: " ")))
+        } else { parts.append("NO ITEM") }
+        parts.append("rebuilding \(sync.rebuilding), seek pending \(sync.seekPending)")
+        if let project {
+            let lanes = (project.lanes ?? []).enumerated().filter { $0.element.mute || $0.element.solo }.map { "\($0.offset)\($0.element.mute ? " mute" : "")\($0.element.solo ? " solo" : "")" }
+            parts.append("lanes: " + (lanes.isEmpty ? "none muted or solo" : lanes.joined(separator: ", ")))
+        }
+        for (id, tap) in (sync.built?.taps ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard tap.sounds(at: at) else { continue }                // the tracks with a clip under the playhead
+            let h = tap.heard(), w = tap.health(), loud = tap.lastLoud()
+            parts.append(String(format: "%d clock %+.2f level %.3f, signal in %.1f s ago, out %.1f s ago, asked %.1f s ago, timed %.1f s ago, %d untimed", id,
+                                h.time - at, h.gain, min(loud.into, 9999), min(loud.out, 9999), min(w.asked, 9999), min(w.timed, 9999), w.untimed))
+        }
+        appendLog("Sound report: " + parts.joined(separator: " | "))
+        show(t("Состояние звука записано в журнал", "The sound's state is written to the log", "L'état du son est noté dans le journal"), isError: false)
+    }
+
+    /// The system's output device and its sample rate, for the log.
+    static func outputDevice() -> String {
+        var id = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr else { return "?" }
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        address.mSelector = kAudioObjectPropertyName
+        _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &name)
+        var rate = Float64(0)
+        size = UInt32(MemoryLayout<Float64>.size)
+        address.mSelector = kAudioDevicePropertyNominalSampleRate
+        _ = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate)
+        return "\(name?.takeRetainedValue() as String? ?? "?") \(Int(rate)) Hz"
     }
 
     func rebuildIfPictureChanged() {
